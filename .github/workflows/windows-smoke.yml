@@ -19,6 +19,15 @@ jobs:
         run: |
           $result = Install-WindowsFeature Web-Server,Web-Scripting-Tools
           if (!$result.Success) { throw 'IIS installation failed' }
-      - name: Exercise IIS helpers and scheduled task execution
+      - name: Exercise IIS helpers
         shell: powershell
-        run: .\test\windows-smoke.ps1
+        run: .\test\windows-smoke.ps1 -Scope iis
+
+  scripts:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Execute an approved script as a standard user
+        shell: powershell
+        run: .\test\windows-smoke.ps1 -Scope scripts

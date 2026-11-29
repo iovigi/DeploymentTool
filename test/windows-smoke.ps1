@@ -1,4 +1,5 @@
-# Run on a disposable Windows test machine. This test restarts its IIS instance.
+# Run on a disposable Windows test machine. The IIS test restarts its IIS instance.
+param([ValidateSet('all', 'scripts', 'iis')][string]$Scope = 'all')
 $ErrorActionPreference = 'Stop'
 $scripts = Join-Path $PSScriptRoot '..\scripts\windows'
 $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -21,11 +22,64 @@ function Assert-Http($hostname, $port, $scheme) {
     throw "Expected HTTP 200 from ${scheme}://${hostname}:${port}, got $actual"
 }
 
+function Set-BatchLogonRight([string]$principals, [string]$root) {
+    $config = Join-Path $root 'batch-right.inf'
+    $database = Join-Path $root 'batch-right.sdb'
+    @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1',
+      '[Privilege Rights]', "SeBatchLogonRight = $principals") | Set-Content -LiteralPath $config -Encoding Unicode
+    & secedit.exe /configure /db $database /cfg $config /overwrite /areas USER_RIGHTS /quiet | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure Log on as a batch job on the test runner' }
+}
+
+function Test-ApprovedTask {
+    $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 10)
+    $root = Join-Path $env:SystemDrive "DeploymentToolTasks-$suffix"
+    $username = "dt-smoke-$suffix"
+    $runAs = "$env:COMPUTERNAME\$username"
+    $null = New-Item -ItemType Directory -Path $root
+    $hash = $null
+    $policyChanged = $false
+    try {
+        Write-Host 'Executing a locally approved task as a non-admin account'
+        $password = ConvertTo-SecureString ([Guid]::NewGuid().ToString() + '!Aa0') -AsPlainText -Force
+        $user = New-LocalUser -Name $username -Password $password
+        $sid = $user.SID.Value
+        $policy = Join-Path $root 'original.inf'
+        & secedit.exe /export /cfg $policy /areas USER_RIGHTS /quiet | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not export the runner user rights' }
+        $original = (Get-Content -LiteralPath $policy | Where-Object { $_ -match '^SeBatchLogonRight\s*=' }) -replace '^SeBatchLogonRight\s*=\s*', ''
+        $grants = @($original, "*$sid") | Where-Object { $_ }
+        Set-BatchLogonRight ($grants -join ',') $root
+        $policyChanged = $true
+        $acl = Get-Acl -LiteralPath $root
+        $access = [Security.AccessControl.FileSystemAccessRule]::new($runAs, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $acl.SetAccessRule($access)
+        Set-Acl -LiteralPath $root -AclObject $acl
+        $scriptPath = Join-Path $root 'fixture.ps1'
+        Set-Content -LiteralPath $scriptPath -Encoding UTF8 -Value @'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+    $identity.Name -notlike '*\dt-smoke-*') { exit 4 }
+exit 0
+'@
+        $hash = & (Join-Path $scripts 'approve-script.ps1') -ScriptPath $scriptPath -ApprovalDirectory $root -RunAs $runAs
+        $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs }
+        if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
+    } finally {
+        if ($hash) { Unregister-ScheduledTask -TaskName "DeploymentTool-$hash" -Confirm:$false -ErrorAction SilentlyContinue }
+        if ($policyChanged) { Set-BatchLogonRight $original $root }
+        Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}
+
+if ($Scope -ne 'iis') { Test-ApprovedTask }
+if ($Scope -eq 'scripts') { return }
+
 $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 10)
 $root = Join-Path $env:SystemDrive "DeploymentToolSmoke-$suffix"
 $hostname = "fixture-$suffix.example.test"
-$username = "dt-smoke-$suffix"
-$runAs = "$env:COMPUTERNAME\$username"
 $site = @{
     name = "Fixture-$suffix"
     appPoolName = "Pool-$suffix"
@@ -36,7 +90,6 @@ $site = @{
 }
 $null = New-Item -ItemType Directory -Path $root
 $cert = $null
-$hash = $null
 
 try {
     Write-Host 'Provisioning an IIS site and checking HTTP'
@@ -73,28 +126,11 @@ try {
     $null = Invoke-Helper 'iis.ps1' @{ action = 'restart' }
     Assert-Http $hostname 49161 http
 
-    Write-Host 'Executing a locally approved task as a non-admin account'
-    $password = ConvertTo-SecureString ([Guid]::NewGuid().ToString() + '!Aa0') -AsPlainText -Force
-    $null = New-LocalUser -Name $username -Password $password
-    $scriptPath = Join-Path $root 'fixture.ps1'
-    Set-Content -LiteralPath $scriptPath -Encoding UTF8 -Value @'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
-    $identity.Name -notlike '*\dt-smoke-*') { exit 4 }
-exit 0
-'@
-    $hash = & (Join-Path $scripts 'approve-script.ps1') -ScriptPath $scriptPath -ApprovalDirectory $root -RunAs $runAs
-    $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs }
-    if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
-
     Write-Host 'Removing IIS configuration while preserving site files'
     $null = Invoke-Helper 'iis.ps1' ($site + @{ action = 'delete' })
     if (!(Test-Path -LiteralPath (Join-Path $site.physicalPath 'fixture.html'))) { throw 'Site files were removed' }
 } finally {
     try { $null = Invoke-Helper 'iis.ps1' ($site + @{ action = 'delete' }) } catch { Write-Warning $_ }
-    if ($hash) { Unregister-ScheduledTask -TaskName "DeploymentTool-$hash" -Confirm:$false -ErrorAction SilentlyContinue }
-    Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
     if ($cert) { Remove-Item -LiteralPath ('Cert:\LocalMachine\My\' + $cert.Thumbprint) }
     Remove-Item -LiteralPath $root -Recurse -Force
 }
