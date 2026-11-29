@@ -67,6 +67,9 @@ try {
     if ($sample.iis.sites.name -notcontains $site.name -or $sample.iis.services.name -notcontains 'WAS') {
         throw 'IIS monitor did not detect the fixture or services'
     }
+    if (!$sample.metrics.memoryBytes -or !$sample.metrics.disks -or !$sample.metrics.memoryBytesLeaders) {
+        throw ('Server metrics were unavailable. Collector status: ' + ($sample.sampleErrors -join ', '))
+    }
     $null = Invoke-Helper 'iis.ps1' @{ action = 'restart' }
     Assert-Http $hostname 49161 http
 

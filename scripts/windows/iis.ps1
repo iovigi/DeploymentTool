@@ -45,7 +45,7 @@ function Set-SiteBindings($manager, $website, $bindings) {
             $newBindings += ,@($info, $null, $false)
         }
     }
-    $website.Bindings.Clear()
+    $null = $website.Bindings.Clear()
     foreach ($item in $newBindings) {
         if ($item[2]) {
             $null = $website.Bindings.Add($item[0], [byte[]]$item[1], 'My', [Microsoft.Web.Administration.SslFlags]::Sni)
@@ -98,7 +98,7 @@ function Protect-GitMetadata($manager, $siteName) {
     }
     $entry = $segments.CreateElement('add')
     $entry.SetAttributeValue('segment', '.git')
-    $segments.Add($entry)
+    $null = $segments.Add($entry)
 }
 
 function Use-PoolIdentityForAnonymousRequests($manager, $siteName) {
@@ -175,8 +175,8 @@ try {
                 $manager.CommitChanges()
             }
             'delete' {
-                $manager.Sites.Remove($website)
-                $manager.ApplicationPools.Remove($pool)
+                $null = $manager.Sites.Remove($website)
+                $null = $manager.ApplicationPools.Remove($pool)
                 $config = $manager.GetApplicationHostConfiguration()
                 $config.RemoveLocationPath($request.name)
                 $manager.CommitChanges()
@@ -193,12 +193,12 @@ try {
                         Fail 'The environment variable already exists outside DeploymentTool'
                     }
                     if ($null -eq $change.value) {
-                        if ($null -ne $existing) { $variables.Remove($existing) }
+                        if ($null -ne $existing) { $null = $variables.Remove($existing) }
                     } elseif ($null -eq $existing) {
                         $entry = $variables.CreateElement('add')
                         $entry.SetAttributeValue('name', $change.name)
                         $entry.SetAttributeValue('value', $change.value)
-                        $variables.Add($entry)
+                        $null = $variables.Add($entry)
                     } else {
                         $existing.SetAttributeValue('value', $change.value)
                     }

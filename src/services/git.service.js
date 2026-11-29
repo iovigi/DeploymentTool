@@ -7,6 +7,15 @@ const { localEnvironment } = require('../worker/windows');
 
 const exec = promisify(execFile);
 
+function gitEnvironment() {
+  const env = { ...localEnvironment(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' };
+  for (const name of ['HOME', 'XDG_CONFIG_HOME', 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY',
+    'all_proxy', 'ALL_PROXY', 'no_proxy', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+    if (process.env[name]) env[name] = process.env[name];
+  }
+  return env;
+}
+
 async function git(args, cwd, action) {
   try {
     const { stdout } = await exec(process.env.GIT_EXECUTABLE || 'git', [
@@ -14,7 +23,7 @@ async function git(args, cwd, action) {
       '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false', ...args,
     ], {
       cwd, timeout: 90000, windowsHide: true, maxBuffer: 1024 * 1024,
-      env: { ...localEnvironment(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+      env: gitEnvironment(),
     });
     return stdout.trim();
   } catch {
