@@ -29,5 +29,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Execute an approved script as a standard user
-        shell: powershell
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+        timeout-minutes: 3
         run: .\test\windows-smoke.ps1 -Scope scripts

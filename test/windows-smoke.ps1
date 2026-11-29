@@ -65,10 +65,13 @@ exit 0
 '@
         $credential = [PSCredential]::new($runAs, $password)
         $approval = @{ ScriptPath = $scriptPath; ApprovalDirectory = $root; RunAs = $runAs; Credential = $credential }
+        Write-Host 'Registering the task with protected permissions'
         $hash = & (Join-Path $scripts 'approve-script.ps1') @approval
+        Write-Host 'Starting and waiting for the registered task'
         $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs }
         if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
     } finally {
+        Write-Host 'Cleaning up the local task fixture'
         if ($hash) { Unregister-ScheduledTask -TaskName "DeploymentTool-$hash" -Confirm:$false -ErrorAction SilentlyContinue }
         if ($policyChanged) { Set-BatchLogonRight $original $root }
         Remove-LocalUser -Name $username -ErrorAction SilentlyContinue
