@@ -63,7 +63,9 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) 
     $identity.Name -notlike '*\dt-smoke-*') { exit 4 }
 exit 0
 '@
-        $hash = & (Join-Path $scripts 'approve-script.ps1') -ScriptPath $scriptPath -ApprovalDirectory $root -RunAs $runAs
+        $credential = [PSCredential]::new($runAs, $password)
+        $approval = @{ ScriptPath = $scriptPath; ApprovalDirectory = $root; RunAs = $runAs; Credential = $credential }
+        $hash = & (Join-Path $scripts 'approve-script.ps1') @approval
         $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs }
         if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
     } finally {
