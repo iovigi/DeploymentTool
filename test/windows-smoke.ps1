@@ -3,9 +3,9 @@ param([ValidateSet('all', 'scripts', 'iis')][string]$Scope = 'all')
 $ErrorActionPreference = 'Stop'
 $scripts = Join-Path $PSScriptRoot '..\scripts\windows'
 $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-function Invoke-Helper($script, $request) {
+function Invoke-Helper($script, $request, [string[]]$arguments = @()) {
     $json = $request | ConvertTo-Json -Depth 10 -Compress
-    $output = $json | & $powershell -NoProfile -NonInteractive -File (Join-Path $scripts $script)
+    $output = $json | & $powershell -NoProfile -NonInteractive -File (Join-Path $scripts $script) @arguments
     if ($LASTEXITCODE -ne 0) { throw "$script failed with code $LASTEXITCODE" }
     return $output | ConvertFrom-Json
 }
@@ -107,6 +107,34 @@ try {
     $site.bindings += @{ protocol = 'https'; port = 49162; hostname = $hostname; certificateThumbprint = $cert.Thumbprint }
     $null = Invoke-Helper 'iis.ps1' ($site + @{ action = 'update'; applyBindings = $true })
     Assert-Http $hostname 49162 https
+
+    Write-Host 'Appending an IIS hostname while preserving HTTP and HTTPS bindings'
+    $otherHostname = 'other-' + $hostname
+    $addition = $site + @{
+        action = 'addBinding'
+        binding = @{ protocol = 'http'; port = 49163; hostname = $otherHostname }
+    }
+    $null = Invoke-Helper 'iis.ps1' $addition
+    $null = Invoke-Helper 'iis.ps1' $addition
+    Assert-Http $otherHostname 49163 http
+    Assert-Http $hostname 49161 http
+    Assert-Http $hostname 49162 https
+
+    Write-Host 'Replacing an isolated Windows hosts fixture and retaining a backup'
+    $hostsPath = Join-Path $root 'hosts-fixture'
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $before = "# Manual entry`r`n192.0.2.50 manual.example.test`r`n"
+    $after = $before + "127.0.0.1 app.example.test`r`n"
+    [IO.File]::WriteAllText($hostsPath, $before, $utf8)
+    $read = Invoke-Helper 'hosts.ps1' @{ action = 'read' } @('-TestPath', $hostsPath)
+    if ($utf8.GetString([Convert]::FromBase64String($read.bytes)) -cne $before) { throw 'Hosts helper read unexpected bytes' }
+    $null = Invoke-Helper 'hosts.ps1' @{
+        action = 'write'; bytes = [Convert]::ToBase64String($utf8.GetBytes($after))
+        revision = (Get-FileHash -LiteralPath $hostsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    } @('-TestPath', $hostsPath)
+    if ([IO.File]::ReadAllText($hostsPath) -cne $after -or [IO.File]::ReadAllText($hostsPath + '.deploymenttool.bak') -cne $before) {
+        throw 'Hosts atomic replacement or backup was incorrect'
+    }
 
     Write-Host 'Binding and inspecting an IIS pool environment variable'
     $null = Invoke-Helper 'iis.ps1' ($site + @{

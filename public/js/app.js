@@ -70,7 +70,7 @@ function showApp() {
   document.getElementById('app-view').classList.remove('hidden');
   document.getElementById('sidebar-user').textContent = `${state.user.username} (${state.user.role})`;
   document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.user.role !== 'admin'));
-  if (state.user.role !== 'admin' && ['scripts', 'vaultPage', 'operations', 'users'].includes(state.page)) state.page = 'dashboard';
+  if (state.user.role !== 'admin' && ['scripts', 'vaultPage', 'operations', 'users', 'dnsPage', 'mailPage', 'hostsPage'].includes(state.page)) state.page = 'dashboard';
   navigate(state.page);
 }
 
@@ -97,10 +97,10 @@ function navigate(page) {
   document.querySelectorAll('.nav-link').forEach((el) => {
     el.classList.toggle('active', el.dataset.page === page);
   });
-  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users' };
+  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users' };
   document.getElementById('page-title').textContent = titles[page] || page;
   document.getElementById('page-action').innerHTML = '';
-  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users };
+  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage };
   if (pages[page]) pages[page]();
 }
 

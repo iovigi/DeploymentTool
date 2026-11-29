@@ -17,42 +17,64 @@ function Assert-PlainDirectory([string]$path, [bool]$create) {
     }
 }
 
+function New-BindingDescription($manager, $website, $binding) {
+    foreach ($other in $manager.Sites) {
+        if ($other.Name -eq $website.Name) { continue }
+        foreach ($present in $other.Bindings) {
+            $parts = $present.BindingInformation -split ':'
+            if ($present.Protocol -eq $binding.protocol -and $parts.Count -ge 3 -and
+                $parts[$parts.Count - 2] -eq [string]$binding.port -and $parts[-1] -eq $binding.hostname) {
+                Fail "Requested binding conflicts with IIS site '$($other.Name)'"
+            }
+        }
+    }
+    $info = '*:{0}:{1}' -f $binding.port, $binding.hostname
+    $hash = $null
+    if ($binding.protocol -eq 'https') {
+        $cert = Get-Item -LiteralPath ("Cert:\LocalMachine\My\" + $binding.certificateThumbprint) -ErrorAction SilentlyContinue
+        if (!$cert -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or $cert.NotBefore -gt (Get-Date)) {
+            Fail 'Installing a valid HTTPS certificate with its private key in LocalMachine\My is required'
+        }
+        $hash = $cert.GetCertHash()
+    }
+    @{ info = $info; hash = $hash }
+}
+
+function Write-SiteBinding($website, $binding) {
+    if ($binding.hash) {
+        $null = $website.Bindings.Add($binding.info, [byte[]]$binding.hash, 'My', [Microsoft.Web.Administration.SslFlags]::Sni)
+    } else {
+        $null = $website.Bindings.Add($binding.info, 'http')
+    }
+}
+
 function Set-SiteBindings($manager, $website, $bindings) {
     $keys = @{}
-    $newBindings = @()
-    foreach ($binding in $bindings) {
+    $newBindings = @(foreach ($binding in $bindings) {
         $key = '{0}:{1}:{2}' -f $binding.protocol, $binding.port, $binding.hostname
         if ($keys.ContainsKey($key)) { Fail 'Duplicate binding' }
         $keys[$key] = $true
-        foreach ($other in $manager.Sites) {
-            if ($other.Name -eq $website.Name) { continue }
-            foreach ($present in $other.Bindings) {
-                $parts = $present.BindingInformation -split ':'
-                if ($present.Protocol -eq $binding.protocol -and $parts.Count -ge 3 -and
-                    $parts[$parts.Count - 2] -eq [string]$binding.port -and $parts[-1] -eq $binding.hostname) {
-                    Fail "Requested binding conflicts with IIS site '$($other.Name)'"
-                }
-            }
-        }
-        $info = '*:{0}:{1}' -f $binding.port, $binding.hostname
-        if ($binding.protocol -eq 'https') {
-            $cert = Get-Item -LiteralPath ("Cert:\LocalMachine\My\" + $binding.certificateThumbprint) -ErrorAction SilentlyContinue
-            if (!$cert -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date) -or $cert.NotBefore -gt (Get-Date)) {
-                Fail 'Installing a valid HTTPS certificate with its private key in LocalMachine\My is required'
-            }
-            $newBindings += ,@($info, $cert.GetCertHash(), $true)
-        } else {
-            $newBindings += ,@($info, $null, $false)
-        }
-    }
+        New-BindingDescription $manager $website $binding
+    })
     $null = $website.Bindings.Clear()
-    foreach ($item in $newBindings) {
-        if ($item[2]) {
-            $null = $website.Bindings.Add($item[0], [byte[]]$item[1], 'My', [Microsoft.Web.Administration.SslFlags]::Sni)
-        } else {
-            $null = $website.Bindings.Add($item[0], 'http')
+    foreach ($item in $newBindings) { Write-SiteBinding $website $item }
+}
+
+function Add-SiteBinding($manager, $website, $binding) {
+    $new = New-BindingDescription $manager $website $binding
+    foreach ($present in $website.Bindings) {
+        if ($present.Protocol -ne $binding.protocol) { continue }
+        $parts = $present.BindingInformation -split ':'
+        if ($parts.Count -lt 3 -or $parts[$parts.Count - 2] -ne [string]$binding.port -or $parts[-1] -ne $binding.hostname) { continue }
+        if ($present.BindingInformation -ne $new.info) { Fail 'An existing binding uses a specific IP. Edit it in IIS.' }
+        if ($binding.protocol -eq 'https' -and
+            (!$present.CertificateHash -or [BitConverter]::ToString($present.CertificateHash) -ne [BitConverter]::ToString($new.hash))) {
+            Fail 'This existing HTTPS binding uses a different certificate'
         }
+        return
     }
+    Write-SiteBinding $website $new
+    $manager.CommitChanges()
 }
 
 function Assert-Ownership($manager, $website, $pool, $request) {
@@ -174,6 +196,7 @@ try {
                 Protect-GitMetadata $manager $website.Name
                 $manager.CommitChanges()
             }
+            'addBinding' { Add-SiteBinding $manager $website $request.binding }
             'delete' {
                 $null = $manager.Sites.Remove($website)
                 $null = $manager.ApplicationPools.Remove($pool)

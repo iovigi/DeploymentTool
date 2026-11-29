@@ -2,6 +2,8 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
 const service = require('./management.service');
+const cloudflare = require('./cloudflare.service');
+const network = require('./network.validation');
 const github = require('./github.service');
 const Deployment = require('../models/Deployment');
 const { enqueueDeployment } = require('../controllers/deployments.controller');
@@ -38,6 +40,28 @@ function createMcpServer(user) {
     function queue(name, description, kind, schema) {
       tool(name, description, schema, args => service.enqueue(kind, args, user));
     }
+    queue('add_iis_binding', 'Add a hostname binding to a managed IIS site while preserving existing bindings',
+      'site.bind', service.siteBinding);
+    queue('read_hmail', 'Read hMailServer domains or list mailboxes and aliases for a specific domain', 'mail.read', network.mailRead);
+    queue('configure_hmail_domain', 'Create or enable or disable an hMailServer domain', 'mail.domain', network.mailDomain);
+    queue('configure_mailbox_forwarding', 'Update an existing mailbox and its forwarding. Use null to remove forwarding.',
+      'mail.account', network.mailCreate);
+    queue('configure_mail_alias', 'Create or update an hMailServer alias without a mailbox', 'mail.alias', network.mailAlias);
+    queue('read_windows_hosts', 'Read server-local Windows hosts entries', 'hosts.read', z.object({}));
+    queue('update_windows_hosts', 'Replace DeploymentTool-managed Windows hosts entries using the current revision',
+      'hosts.save', network.hostsSave);
+    tool('list_cloudflare_zones', 'List zones available to the configured Cloudflare token',
+      cloudflare.pagination, cloudflare.zones, true);
+    tool('list_cloudflare_dns_records', 'List DNS records in a Cloudflare zone',
+      cloudflare.zone.extend(cloudflare.pagination.shape), args => cloudflare.records(args, args), true);
+    tool('create_cloudflare_dns_record', 'Create a DNS record in a connected Cloudflare zone',
+      cloudflare.zone.extend({ record: cloudflare.recordFields }), args => cloudflare.create(args, args.record));
+    tool('update_cloudflare_dns_record', 'Update the specified fields of a Cloudflare DNS record',
+      cloudflare.recordId.extend({ record: cloudflare.recordPatch }), args => cloudflare.update(args, args.record));
+    tool('delete_cloudflare_dns_record', 'Delete a Cloudflare DNS record',
+      cloudflare.recordId.extend({ confirm: z.literal(true) }), cloudflare.remove);
+    tool('preview_dns_records', 'Preview DNS records and setup instructions for IIS or SMTP',
+      cloudflare.presetFields, cloudflare.preview, true);
     queue('create_site', 'Queue IIS site creation with a dedicated app pool', 'site.create', service.siteCreate);
     queue('update_site', 'Queue changes to IIS site settings', 'site.update', service.siteUpdate);
     queue('delete_site', 'Queue removal of IIS site and its dedicated app pool. Keeps physical files.', 'site.delete', service.siteId);

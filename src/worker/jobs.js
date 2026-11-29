@@ -2,6 +2,7 @@ const path = require('node:path').win32;
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
 const { isStillEnabled } = require('../services/github.service');
+const network = require('./network');
 const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
@@ -92,6 +93,23 @@ async function updateSite({ id, ...settings }) {
   return { siteId: site.id };
 }
 
+async function addSiteBinding({ id, binding }) {
+  const site = await getSite(id);
+  if (site.provisioning) throw new Error('Complete site provisioning first');
+  const existing = site.bindings.find(item => item.hostname?.toLowerCase() === binding.hostname &&
+    item.protocol === binding.protocol && item.port === binding.port);
+  if (existing?.certificateThumbprint?.toLowerCase() !== binding.certificateThumbprint?.toLowerCase() && existing) {
+    throw new Error('This binding already has a different certificate. Update it under Sites.');
+  }
+  if (!existing && site.bindings.length >= 10) throw new Error('The site already has 10 bindings');
+  await iis(site, 'addBinding', { binding });
+  if (!existing) {
+    site.bindings.push(binding);
+    await site.save();
+  }
+  return { siteId: site.id, binding };
+}
+
 async function deleteSite({ id }) {
   const site = await getSite(id);
   await iis(site, 'delete', { provisioning: site.provisioning });
@@ -160,6 +178,13 @@ async function restartIis() {
 const operations = {
   'site.create': createSite,
   'site.update': updateSite,
+  'site.bind': addSiteBinding,
+  'mail.read': settings => network.mail('read', settings),
+  'mail.domain': settings => network.mail('domain', settings),
+  'mail.account': settings => network.mail('account', settings),
+  'mail.alias': settings => network.mail('alias', settings),
+  'hosts.read': () => network.editHosts(),
+  'hosts.save': network.editHosts,
   'site.delete': deleteSite,
   'site.secret': bindSecret,
   'iis.restart': restartIis,

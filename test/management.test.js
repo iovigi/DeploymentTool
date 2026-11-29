@@ -227,4 +227,67 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   assert.equal((await webhook('completed', { run_attempt: 3 })).data.watched, 0);
   assert.equal(isStillEnabled(await Site.findById(tracked.id), jobFromGitHub.github), false);
 
+  const Connection = require('../src/models/CloudflareConnection');
+  const baseNetwork = '/api/network';
+  assert.equal((await request(baseNetwork + '/cloudflare', { token: operator })).status, 403);
+  assert.equal((await request(baseNetwork + '/hosts/read', { token: operator, method: 'POST', body: {} })).status, 403);
+
+  const newPassword = 'Local fixture mailbox!1';
+  const account = await request(baseNetwork + '/mail/accounts', {
+    token: admin, method: 'PUT',
+    body: { domain: 'example.net', address: 'sales@example.net', password: newPassword, forwardTo: 'hello@example.org' },
+  });
+  assert.equal(account.status, 202);
+  const pendingMail = await Operation.findById(account.data._id).select('+payload').lean();
+  assert.equal(pendingMail.payload.password, undefined);
+  assert.equal(open({ name: 'sales@example.net', kind: 'hmail-password', encrypted: pendingMail.payload.encryptedPassword }), newPassword);
+
+  const iisBinding = await request(baseNetwork + '/iis/bind', {
+    token: admin, method: 'POST', body: { id: site.id, binding: { protocol: 'http', hostname: 'app.example.net', port: 80 } },
+  });
+  assert.equal(iisBinding.status, 202);
+  assert.equal((await Operation.findById(iisBinding.data._id).select('+payload')).payload.binding.hostname, 'app.example.net');
+  const hostsJob = await request(baseNetwork + '/hosts', {
+    token: admin, method: 'PUT', body: { revision: '1'.repeat(64), entries: [{ hostname: 'test.example.net', ip: '127.0.0.1' }] },
+  });
+  assert.equal(hostsJob.status, 202);
+
+  const providerToken = 'fixture-token-only-for-cloudflare';
+  const zoneId = '1'.repeat(32);
+  const recordId = '2'.repeat(32);
+  const calls = [];
+  const actualFetch = global.fetch;
+  t.mock.method(global, 'fetch', async (url, init) => {
+    if (!String(url).startsWith('https://api.cloudflare.com/')) return actualFetch(url, init);
+    assert.equal(init.headers.Authorization, 'Bearer ' + providerToken);
+    const path = new URL(url).pathname.replace('/client/v4', '');
+    calls.push({ method: init.method, path, body: init.body && JSON.parse(init.body) });
+    const result = path === '/zones' ? [{ id: zoneId, name: 'example.net' }] :
+      init.method === 'GET' ? [] : { id: recordId };
+    return Response.json({ success: true, result, result_info: { total_pages: 1 } });
+  });
+  const connection = await request(baseNetwork + '/cloudflare', { token: admin, method: 'PUT', body: { token: providerToken } });
+  assert.equal(connection.data.connected, true);
+  assert.equal(connection.data.token, undefined);
+  const storedConnection = await Connection.findById('primary').select('+encrypted');
+  assert.ok(!JSON.stringify(storedConnection).includes(providerToken));
+  assert.equal(open({ name: 'cloudflare-primary', kind: 'provider-token', encrypted: storedConnection.encrypted }), providerToken);
+  const recordsPath = baseNetwork + '/cloudflare/zones/' + zoneId + '/records';
+  assert.equal((await request(recordsPath, { token: admin })).status, 200);
+  assert.equal((await request(recordsPath, { token: admin, method: 'POST', body: {
+    type: 'SRV', name: '_service._tcp.example.net', data: { port: 443, priority: 0, weight: 20, target: 'app.example.net' },
+  } })).status, 201);
+  assert.equal(calls.at(-1).body.data.port, 443);
+  const recordPath = recordsPath + '/' + recordId;
+  assert.equal((await request(recordPath, { token: admin, method: 'PATCH', body: { ttl: 600 } })).status, 200);
+  assert.deepEqual(calls.at(-1).body, { ttl: 600 });
+  assert.equal((await request(recordPath, { token: admin, method: 'DELETE' })).status, 200);
+  assert.equal(calls.at(-1).method, 'DELETE');
+
+  const dnsTool = await mcp(admin, 'tools/call', {
+    name: 'preview_dns_records', arguments: { purpose: 'iis', domain: 'app.example.net', ip: '192.0.2.4' },
+  });
+  assert.equal(JSON.parse(dnsTool.data.result.content[0].text).records[0].type, 'A');
+  assert.equal((await request(baseNetwork + '/cloudflare', { token: admin, method: 'DELETE' })).data.connected, false);
+
 });

@@ -4,7 +4,6 @@ const http = require('node:http');
 const https = require('node:https');
 
 const windows = process.env.SystemRoot || 'C:\\Windows';
-const powershell = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const scripts = path.resolve(__dirname, '../../scripts/windows');
 
 function localEnvironment() {
@@ -12,7 +11,8 @@ function localEnvironment() {
   return Object.fromEntries(names.filter(name => process.env[name]).map(name => [name, process.env[name]]));
 }
 
-function invoke(script, values = {}, { timeout = 45000, genericError = false } = {}) {
+function invoke(script, values = {}, { timeout = 45000, genericError = false, use32Bit = false } = {}) {
+  const powershell = path.join(windows, use32Bit ? 'SysWOW64' : 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise((resolve, reject) => {
     const child = execFile(powershell, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(scripts, script),

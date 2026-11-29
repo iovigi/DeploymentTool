@@ -67,7 +67,7 @@
         <span class="text-white font-bold text-lg">Deploy Tool</span>
       </div>
     </div>
-    <nav class="flex-1 px-3 py-4 space-y-1">
+    <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-1">
       <div class="nav-link" data-page="dashboard">
         <span>📊</span> Dashboard
       </div>
@@ -79,6 +79,15 @@
       </div>
       <div class="nav-link" data-page="serverPage">
         <span>▤</span> Server
+      </div>
+      <div class="nav-link admin-only" data-page="dnsPage">
+        <span>🌐</span> DNS
+      </div>
+      <div class="nav-link admin-only" data-page="mailPage">
+        <span>✉</span> Mail
+      </div>
+      <div class="nav-link admin-only" data-page="hostsPage">
+        <span>≡</span> Windows Hosts
       </div>
       <div class="nav-link admin-only" data-page="operations">
         <span>↻</span> Worker jobs
@@ -124,6 +133,7 @@
   <div id="toast-inner" class="px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white flex items-center gap-2"></div>
 </div>
 
+<script src="/js/network.js"></script>
 <script src="/js/app.js"></script>
 </body>
 </html>

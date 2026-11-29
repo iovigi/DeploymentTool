@@ -1,6 +1,6 @@
 # DeploymentTool
 
-Manage IIS sites, Git deployments, application credentials and Windows server health from a web dashboard, REST API or MCP client. The Express application can run inside the IIS instance it manages. A separate Windows service executes jobs and samples server health while IIS is unavailable.
+Manage IIS sites, Git deployments, application credentials, Cloudflare DNS, hMailServer, the Windows hosts file and server health from a web dashboard, REST API or MCP client. The Express application can run inside the IIS instance it manages. A separate Windows service executes jobs and samples server health while IIS is unavailable.
 
 ```mermaid
 flowchart LR
@@ -8,8 +8,11 @@ flowchart LR
     REST[REST client] --> API
     MCP[MCP client] --> API
     API --> Mongo[(MongoDB)]
+    API --> Cloudflare[Cloudflare DNS API]
     Worker[Windows service] <--> Mongo
     Worker --> IIS[IIS and WAS]
+    Worker --> Mail[hMailServer]
+    Worker --> Hosts[Windows hosts file]
     Worker --> Windows[Windows counters and event logs]
     Worker --> Tasks[Approved Task Scheduler tasks]
     Worker --> Health[Local IIS health endpoint]
@@ -49,6 +52,10 @@ flowchart LR
 | `ALLOW_IIS_RESTART` | Worker | Set to `true` to enable full IIS restart jobs. Defaults to disabled. |
 | `GIT_EXECUTABLE` | Both | Trusted Git executable. Prefer its absolute path on Windows. Defaults to `git`. |
 | `SCRIPT_APPROVAL_DIR`, `SCRIPT_RUN_AS` | Worker | Local approved script directory and dedicated local standard user, e.g. `SERVERNAME\DeploymentScripts`. Leave unset to disable script execution. |
+| `PUBLIC_SERVER_IP` | Dashboard | Optional public IPv4 or IPv6 address used to prefill DNS drafts. |
+| `HMAILSERVER_ADMIN_PASSWORD` | Worker | Local hMailServer administrator password. Keep it in the protected worker environment file. |
+| `HMAILSERVER_COM_BITS` | Worker | Windows PowerShell bitness for hMailServer COM. Defaults to `64`. Set to `32` for a 32-bit installation. |
+| `ALLOW_HOSTS_MANAGEMENT` | Worker | Set to `true` to enable Windows hosts file reads and edits through the worker. |
 
 ## Sites and deployments
 
@@ -75,6 +82,27 @@ Example trigger payload for `PUT /api/sites/:id/github`:
 ```json
 { "triggers": [{ "workflowId": 12345678, "branch": "main", "event": "push", "enabled": true, "autoDeploy": true }] }
 ```
+
+## Cloudflare DNS and IIS hostnames
+
+1. Open **DNS → Connect Cloudflare** and supply an API token scoped to the intended zones with **Zone Read** and **DNS Edit**. DeploymentTool verifies that the token can list zones and encrypts it with the dashboard's `VAULT_KEY`.
+2. Select a zone. Add, edit and delete records with the normal name, type, content, TTL, priority and proxy fields. Use **Advanced fields** for record-specific `data` such as SRV, CAA or HTTPS/SVCB fields, plus optional `settings`, `tags` and `comment`. Available record types and constraints come from Cloudflare.
+3. Use **IIS / SMTP setup → IIS website** to preview an A or AAAA record with the server's public address. Save the draft to Cloudflare and choose **Add IIS binding** to queue the hostname on an existing managed site. The two actions have separate results. Adding a hostname preserves existing IIS bindings. For HTTPS, provide the thumbprint of a matching certificate in `LocalMachine\My`. For a proxied HTTPS site, use Cloudflare **Full (strict)**.
+4. Behind NAT, direct TCP 80 and 443 to the Windows IIS machine. The public DNS address can differ from the interface address used by IIS. The worker adds an IIS hostname binding on all available local addresses, with SNI for HTTPS.
+
+## hMailServer and SMTP
+
+- Set `HMAILSERVER_ADMIN_PASSWORD` on the local worker and select the installed COM bitness. Restart the worker, then open **Mail** to see domains and the configured SMTP listener addresses, ports and TLS modes.
+- Create or enable a domain, open **Manage**, then add a mailbox with a password or reset an existing mailbox password. For an Active Directory mailbox, manage its password through Active Directory.
+- Set **Forward to** and choose whether to keep an original copy in the mailbox. Clear the destination to remove forwarding. An alias can forward mail without a mailbox. Each mailbox or alias has an enable flag. The worker checks local forwarding loops. Omitting the mailbox enable flag on an API or MCP update preserves its current state. New or reset mailbox passwords are encrypted in the queue.
+- In the matching Cloudflare zone, choose **IIS / SMTP setup → hMailServer / SMTP** and enter the public address and a hostname such as `mail.example.com`. Review the DNS-only A/AAAA record, MX, SPF and DMARC drafts. Enter the public DKIM key and selector from hMailServer to preview the optional DKIM TXT record. Save the desired records individually. Merge SPF senders into one record if other systems send mail for the domain.
+- Keep the mail host DNS only. Direct inbound TCP 25 to the hMailServer machine. For client submission, configure TCP 587 with required STARTTLS, SMTP authentication and a certificate for the mail hostname. Configure relay permissions and DKIM signing in hMailServer. Ask the address provider to set PTR for the public IP and confirm that outbound TCP 25 is available.
+
+## Windows hosts mappings
+
+Enable `ALLOW_HOSTS_MANAGEMENT=true` on the worker and open **Windows Hosts**. Add a hostname and an IPv4 or IPv6 address such as `127.0.0.1`, `::1` or a server on the local network. Remove a row and apply to delete a managed mapping. These overrides apply on the Windows server.
+
+The worker manages a delimited section in `%SystemRoot%\System32\drivers\etc\hosts`. It preserves Windows and manual mappings outside that section, protects localhost, rejects conflicts with manual entries and checks the file revision before replacing it. Each write produces a backup at `hosts.deploymenttool.bak` and tries to flush the Windows DNS client cache.
 
 ## Vault
 
@@ -119,6 +147,14 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | GET / POST | `/api/scripts` | Admin. List and save script templates. |
 | GET / PUT / DELETE | `/api/scripts/:id` | Admin. Read, update or delete a template. |
 | POST | `/api/scripts/run` | Admin. Queue `{ "type": "powershell", "content": "..." }`. |
+| GET / PUT / DELETE | `/api/network/cloudflare` | Admin. Read connection status, connect with `{ "token": "..." }` or disconnect. |
+| GET | `/api/network/cloudflare/zones` | Admin. List accessible zones. |
+| GET / POST | `/api/network/cloudflare/zones/:zoneId/records` | Admin. List or create records. |
+| PATCH / DELETE | `/api/network/cloudflare/zones/:zoneId/records/:recordId` | Admin. Update or delete a DNS record. |
+| POST | `/api/network/dns/preview`, `/api/network/iis/bind` | Admin. Preview IIS/SMTP records or queue an IIS binding. |
+| POST | `/api/network/mail/read` | Admin. Queue a mail inventory read. Pass optional `domain` and `offset`. |
+| PUT | `/api/network/mail/domains`, `/api/network/mail/accounts`, `/api/network/mail/aliases` | Admin. Save mail settings through the worker. |
+| POST / PUT | `/api/network/hosts/read`, `/api/network/hosts` | Admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
 | GET / POST | `/api/users` | Admin. List or create users. |
 | PUT / DELETE | `/api/users/:id` | Admin. Update or delete a user. |
 | GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password. |
@@ -142,6 +178,8 @@ Connect a Streamable HTTP MCP client to `https://<dashboard-host>/mcp` using the
 - **Read and deploy** — `list_sites`, `server_status`, `deploy_site`, `get_deployment`, `get_github_actions`.
 - **Admin** — `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`, `set_github_triggers`.
 
+Network tools for admins include `add_iis_binding`, `read_hmail`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and the Cloudflare zone and DNS record tools. Connect Cloudflare and create or reset mailbox passwords through UI or REST. Use `get_operation` to read the outcome of queued Windows jobs.
+
 Put new secret values into Vault through the UI or REST API. Give the MCP client the entry name to attach. For site setup with an MCP client, call `create_site`, read its result with `get_operation` to get the site ID, then call `bind_vault_secret` and `deploy_site` as needed.
 
 ## Development and verification
@@ -149,3 +187,5 @@ Put new secret values into Vault through the UI or REST API. Give the MCP client
 Run the dashboard with `npm start`. The Windows worker starts with `npm run worker`. Run `npm test` for input and encryption regressions. Set `DT_TEST_MONGO_URI` to a test MongoDB instance with permission to create and drop a temporary database to include the REST, MCP and queue integration test. Verify the IIS and Task Scheduler operations on a Windows Server with the matching IIS modules before enabling production restart and script execution.
 
 The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, applies a fixture secret, restarts IIS on the test runner and executes an approved task under a local standard account. Run it through GitHub Actions or with `powershell -File test/windows-smoke.ps1` on an isolated Windows Server.
+
+The Windows checks also cover appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.

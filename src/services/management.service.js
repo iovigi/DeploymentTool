@@ -4,6 +4,7 @@ const Operation = require('../models/Operation');
 const ServerSnapshot = require('../models/ServerSnapshot');
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
+const network = require('./network.validation');
 const { seal } = require('./vault.service');
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i);
@@ -55,7 +56,17 @@ const secretInput = z.object({
   value: z.string().min(1).max(10000).refine(value => !value.includes('\0')),
 });
 
+const siteBinding = siteId.extend({
+  binding: binding.refine(value => Boolean(value.hostname), 'Enter the IIS hostname'),
+});
 const schemas = {
+  'site.bind': siteBinding,
+  'mail.read': network.mailRead,
+  'mail.domain': network.mailDomain,
+  'mail.account': network.mailCreate.extend({ encryptedPassword: z.string().max(3000).optional() }),
+  'mail.alias': network.mailAlias,
+  'hosts.read': z.object({}),
+  'hosts.save': network.hostsSave,
   'site.create': siteCreate,
   'site.update': siteUpdate,
   'site.delete': siteId,
@@ -78,6 +89,14 @@ async function enqueue(kind, input, user) {
     const { name, kind, value } = secretInput.parse(input);
     payload = { name, kind, encrypted: seal(value, name, kind) };
   }
+  if (kind === 'mail.account') {
+    const { password, ...settings } = network.mailAccount.parse(input);
+    network.checkMailDomain(settings);
+    payload = { ...settings, ...(password && {
+      encryptedPassword: seal(password, settings.address, 'hmail-password'),
+    }) };
+  }
+  if (kind === 'mail.alias') network.checkMailDomain(network.mailAlias.parse(input));
   const op = await Operation.create({ kind, payload: schemas[kind].parse(payload), requestedBy: user.username });
   return { _id: op.id, kind, status: op.status, ...(kind === 'script.run' && { hash: payload.hash }) };
 }
@@ -112,6 +131,6 @@ function listVault() {
 }
 
 module.exports = {
-  enqueue, schemas, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
+  enqueue, schemas, siteBinding, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
   hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault,
 };

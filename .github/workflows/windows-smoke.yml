@@ -32,3 +32,12 @@ jobs:
         shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 3
         run: .\test\windows-smoke.ps1 -Scope scripts
+
+  hmail:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Exercise domains, mailboxes and forwarding in hMailServer
+        shell: powershell -NoLogo -NoProfile -NonInteractive -Command ". '{0}'"
+        run: .\test\hmail-smoke.ps1

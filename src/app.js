@@ -28,6 +28,7 @@ app.use('/api/sites', require('./routes/sites.routes'));
 app.use('/api/deployments', require('./routes/deployments.routes'));
 app.use('/api/scripts', require('./routes/scripts.routes'));
 app.use('/api/users', require('./routes/users.routes'));
+app.use('/api/network', require('./routes/network.routes'));
 app.use('/api/management', require('./routes/management.routes'));
 app.all('/mcp', authenticate, handleMcp);
 
@@ -43,6 +44,7 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Invalid request data' });
   }
   if (err.code === 11000) return res.status(409).json({ error: 'Record already exists' });
+  if (err.providerError) return res.status(err.status).json({ error: err.message });
   if (err.status >= 400 && err.status < 500) return res.status(err.status).json({
     error: err.type ? 'Invalid request body' : err.message,
   });
