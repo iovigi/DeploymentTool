@@ -15,6 +15,15 @@ const deploymentSchema = new mongoose.Schema(
     deployedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     deployedByUsername: { type: String },
     workerQueued: { type: Boolean, default: false },
+    github: {
+      key: String,
+      repository: String,
+      runId: Number,
+      attempt: Number,
+      branch: String,
+      event: String,
+      workflowId: Number,
+    },
     startedAt: { type: Date },
     finishedAt: { type: Date },
   },
@@ -22,5 +31,10 @@ const deploymentSchema = new mongoose.Schema(
 );
 
 deploymentSchema.index({ workerQueued: 1, status: 1, createdAt: 1 });
+
+deploymentSchema.index({ 'github.key': 1 }, {
+  unique: true,
+  partialFilterExpression: { 'github.key': { $type: 'string' } },
+});
 
 module.exports = mongoose.model('Deployment', deploymentSchema);

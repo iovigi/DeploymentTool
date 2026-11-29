@@ -40,6 +40,7 @@ flowchart LR
 | `VAULT_KEY` | Both | Same 64 hex characters. Required for Vault writes and bindings. |
 | `JWT_SECRET` | Dashboard | Random secret with at least 32 characters. |
 | `JWT_EXPIRES_IN` | Dashboard | Bearer token lifetime. Defaults to `8h`. |
+| `GITHUB_WEBHOOK_SECRET` | Dashboard | Shared secret used to verify GitHub Actions webhooks. Leave unset to disable the endpoint. |
 | `PUBLIC_ORIGIN` | Dashboard | Exact HTTPS origin allowed for browser-issued MCP requests with an `Origin` header. |
 | `IIS_SITES_ROOT` | Worker | Dedicated absolute local directory with no reparse points in its path. |
 | `IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS` | Worker | Comma-separated IIS names. Include the dashboard site and pool. |
@@ -58,6 +59,22 @@ Choose **No Managed Code** for static sites and applications using installed ASP
 Set a credential-free HTTPS repository URL, then queue a deployment for a branch, tag or commit. Git runs under the service identity, so provision private Git credentials for that account and for the dashboard identity if it needs to list refs. The worker checks out the specific commit in the registered directory, executes any locally approved pre/post tasks, and recycles the site's pool. Build and publish steps can be handled by an approved post-deploy task. Jobs run serially. Removing a site removes its dedicated pool and IIS site configuration and preserves physical files.
 
 For an upgrade, existing site records remain visible. To manage one, enroll its name in `IIS_LEGACY_SITES`, ensure its physical path is an immediate child of the worker root, and verify its IIS pool is dedicated to that site, uses `ApplicationPoolIdentity`, and matches the stored name and path. Bring legacy HTTPS binding definitions up to date with the installed thumbprints. If paths or pools need migration, update IIS and the existing records together during a maintenance window. Previous deployment history remains available, and only jobs queued by the new UI, REST API, or MCP run under the worker.
+
+## GitHub Actions triggers
+
+1. Set the site's Git URL to `https://github.com/OWNER/REPO.git`. Configure private Git credentials for the worker as for manual deployments.
+2. Set a random `GITHUB_WEBHOOK_SECRET` in the dashboard environment and restart the dashboard. Use a different value from the JWT secret and Vault key.
+3. In the GitHub repository, open **Settings → Webhooks → Add webhook**. Use `https://<dashboard-host>/api/github/webhook` as the payload URL, select `application/json`, paste the same secret and enable the **Workflow runs** event. GitHub must be able to reach that HTTPS endpoint. Restrict external ingress to the webhook path if the dashboard is private.
+4. In the site’s **GitHub Actions** panel, add a trigger with the numeric workflow ID, the exact branch and either **Push** or **Manual workflow run**. Find the workflow ID with `gh api repos/OWNER/REPO/actions/workflows --jq '.workflows[] | [.id, .path] | @tsv'`. Choose a workflow that runs all required build and test jobs.
+5. Select **Deploy after success** to enable automatic deployment. Leave it clear to track matching runs and their conclusions. Save the triggers, then start a new matching run or redeliver its GitHub webhook. The panel links each run to GitHub and to its deployment logs when applicable.
+
+GitHub delivers requested, in-progress and completed events. Only successful runs from the site's own repository on the configured branch and event can queue an automatic deployment. The worker checks the rule again and verifies the tested SHA is still the remote branch tip before checking it out. A stale run remains visible and its deployment records the reason it stopped. Redelivery of the same run attempt creates at most one deployment per site. A GitHub rerun is a new attempt. This follows the existing Git deployment flow. If the application needs build artifacts, publish from the checked-out commit using a site build step.
+
+Example trigger payload for `PUT /api/sites/:id/github`:
+
+```json
+{ "triggers": [{ "workflowId": 12345678, "branch": "main", "event": "push", "enabled": true, "autoDeploy": true }] }
+```
 
 ## Vault
 
@@ -90,6 +107,8 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | GET / POST | `/api/sites` | List registered sites / queue site creation (admin). |
 | GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (admin). |
 | GET | `/api/sites/:id/refs` | List Git branches and tags. |
+| GET / PUT | `/api/sites/:id/github` | Read triggers and recent GitHub Actions runs / replace site triggers (admin). |
+| POST | `/api/github/webhook` | Receive signed GitHub workflow run events. Uses GitHub HMAC instead of JWT. |
 | PUT | `/api/sites/:id/secrets` | Admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
 | GET / POST | `/api/deployments` | Deployment history / queue `{ "siteId": "...", "gitRef": "main" }`. |
 | GET | `/api/deployments/:id`, `/api/deployments/:id/stream` | Result or SSE logs with a bearer header. |
@@ -120,8 +139,8 @@ Example site creation body:
 
 Connect a Streamable HTTP MCP client to `https://<dashboard-host>/mcp` using the same bearer header as the REST API. The transport uses stateless HTTP POST. Obtain and renew the JWT through the login endpoint. Tool discovery is role-aware.
 
-- **Read and deploy** — `list_sites`, `server_status`, `deploy_site`, `get_deployment`.
-- **Admin** — `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`.
+- **Read and deploy** — `list_sites`, `server_status`, `deploy_site`, `get_deployment`, `get_github_actions`.
+- **Admin** — `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`, `set_github_triggers`.
 
 Put new secret values into Vault through the UI or REST API. Give the MCP client the entry name to attach. For site setup with an MCP client, call `create_site`, read its result with `get_operation` to get the site ID, then call `bind_vault_secret` and `deploy_site` as needed.
 

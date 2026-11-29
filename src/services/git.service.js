@@ -31,7 +31,7 @@ async function git(args, cwd, action) {
   }
 }
 
-async function cloneOrFetch(url, dir, log) {
+async function cloneOrFetch(url, dir, log, { branch } = {}) {
   repo.parse(url);
   const marker = await fs.lstat(path.join(dir, '.git')).catch(error => {
     if (error.code !== 'ENOENT') throw error;
@@ -41,8 +41,14 @@ async function cloneOrFetch(url, dir, log) {
     if (!marker.isDirectory() || marker.isSymbolicLink()) throw new Error('Unexpected Git metadata directory');
     const remote = await git(['remote', 'get-url', 'origin'], dir, 'read the origin URL');
     if (remote !== url) throw new Error('The existing checkout belongs to another Git repository');
-    log('Fetching branches and tags');
-    await git(['fetch', '--prune', '--tags', 'origin'], dir, 'fetch');
+    if (branch) {
+      gitRef.parse(branch);
+      log(`Fetching GitHub Actions branch ${branch}`);
+      await git(['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], dir, 'fetch the tested branch');
+    } else {
+      log('Fetching branches and tags');
+      await git(['fetch', '--prune', '--tags', 'origin'], dir, 'fetch');
+    }
   } else {
     log('Cloning repository');
     await git(['clone', '--no-checkout', '--', url, dir], undefined, 'clone');
@@ -66,6 +72,20 @@ async function checkout(dir, ref, log) {
   return commit;
 }
 
+async function checkoutVerifiedWorkflow(dir, branch, commit, log, beforeCheckout) {
+  const current = await git(['rev-parse', '--verify', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
+    dir, 'resolve the GitHub Actions branch');
+  if (current !== commit) {
+    throw new Error('The tested commit is no longer at the configured branch tip; deploy a successful run for the current tip');
+  }
+  await beforeCheckout();
+  await git(['checkout', '--detach', commit], dir, 'check out the tested GitHub commit');
+  const checkedOut = await git(['rev-parse', '--verify', 'HEAD'], dir, 'verify the checked-out commit');
+  if (checkedOut !== commit) throw new Error('The checkout did not match the tested GitHub commit');
+  log(`Checked out tested commit ${commit}`);
+  return commit;
+}
+
 async function getRemoteRefs(url) {
   repo.parse(url);
   const result = await git(['ls-remote', '--heads', '--tags', '--refs', '--', url], undefined, 'list remote refs');
@@ -76,4 +96,4 @@ async function getRemoteRefs(url) {
   });
 }
 
-module.exports = { cloneOrFetch, checkout, getRemoteRefs };
+module.exports = { cloneOrFetch, checkout, checkoutVerifiedWorkflow, getRemoteRefs };

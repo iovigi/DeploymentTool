@@ -1,6 +1,10 @@
 const { test } = require('node:test');
+const { execFileSync } = require('node:child_process');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { createHmac, randomBytes } = require('node:crypto');
 const mongoose = require('mongoose');
 const app = require('../src/app');
 const User = require('../src/models/User');
@@ -37,6 +41,26 @@ test('validates HTTPS, dangerous environment overrides and exact script approval
   assert.equal(environment.safeParse('SMTP_PASSWORD').success, true);
   assert.equal(hashScript('\uFEFF# hello\r\n'), hashScript('# hello\n'));
   assert.notEqual(hashScript('# hello'), hashScript('# hello\n'));
+});
+
+test('GitHub deployment checks out the tested tip and skips hooks for stale runs', async t => {
+  const { checkoutVerifiedWorkflow } = require('../src/services/git.service');
+  const dir = await mkdtemp(path.join(tmpdir(), 'deployment-tool-git-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  function git(...args) {
+    return execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  }
+  git('init', '-q');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'passed');
+  const commit = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', commit);
+  let hooks = 0;
+  const deploy = verifiedCommit => checkoutVerifiedWorkflow(dir, 'main', verifiedCommit, () => {}, () => hooks++);
+  assert.equal(await deploy(commit), commit);
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'newer');
+  git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+  await assert.rejects(deploy(commit), /no longer at the configured branch tip/);
+  assert.equal(hooks, 1);
 });
 
 test('REST and MCP share the durable queue and enforce roles', { skip: !process.env.DT_TEST_MONGO_URI }, async t => {
@@ -137,4 +161,70 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   await ServerSnapshot.create({ _id: 'local', sampledAt: new Date(), events: [{ id: 123 }], iis: { sites: [] } });
   assert.equal((await request('/api/management/server', { token: admin })).data.events[0].id, 123);
   assert.equal((await request('/api/management/server', { token: operator })).data.events, undefined);
+
+  await Deployment.createIndexes();
+  const tracked = await Site.create({
+    name: 'GitHub site', physicalPath: 'C:\\Sites\\github', gitRepo: 'https://github.com/Example/App.git',
+  });
+  const configPath = `/api/sites/${tracked.id}/github`;
+  const triggers = [
+    { workflowId: 456, branch: 'main', event: 'push', autoDeploy: true },
+    { workflowId: 789, branch: 'release', event: 'workflow_dispatch' },
+  ];
+  assert.equal((await request(configPath, { token: operator, method: 'PUT', body: { triggers } })).status, 403);
+  const configured = await mcp(admin, 'tools/call', { name: 'set_github_triggers', arguments: { id: tracked.id, triggers } });
+  assert.equal(JSON.parse(configured.data.result.content[0].text).repository, 'example/app');
+  const secret = process.env.GITHUB_WEBHOOK_SECRET = randomBytes(32).toString('hex');
+  const repository = { id: 200, full_name: 'Example/App' };
+  const testedCommit = 'a'.repeat(40);
+
+  function webhook(action, fields = {}, signatureOverride) {
+    const payload = {
+      action, repository, workflow_run: {
+        id: 101, name: 'CI', workflow_id: 456, run_attempt: 1, head_branch: 'main',
+        head_sha: testedCommit, head_repository: repository, event: 'push', conclusion: 'success',
+        updated_at: '2026-10-08T12:30:00Z', ...fields,
+      },
+    };
+    return request('/api/github/webhook', {
+      method: 'POST', body: payload, headers: {
+        'X-GitHub-Event': 'workflow_run',
+        'X-Hub-Signature-256': signatureOverride || 'sha256=' + createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex'),
+      },
+    });
+  }
+
+  assert.equal((await webhook('completed', {}, 'sha256=' + '0'.repeat(64))).status, 401);
+  assert.equal((await webhook('requested')).data.queued, 0);
+  assert.equal((await webhook('in_progress')).data.watched, 1);
+  assert.equal((await webhook('completed', { conclusion: 'failure', id: 102 })).data.queued, 0);
+  assert.equal((await webhook('completed', { workflow_id: 422 })).data.watched, 0);
+  assert.equal((await webhook('completed', { head_branch: 'wrong-branch' })).data.watched, 0);
+  assert.equal((await webhook('completed', { head_repository: { id: 999, full_name: 'Fork/App' } })).data.ignored, true);
+  assert.equal((await webhook('completed', { event: 'pull_request' })).data.ignored, true);
+  const monitored = await webhook('completed', { id: 103, workflow_id: 789, head_branch: 'release', event: 'workflow_dispatch' });
+  assert.deepEqual(monitored.data, { watched: 1, queued: 0 });
+
+  const deliveries = await Promise.all([webhook('completed'), webhook('completed'), webhook('completed')]);
+  assert.deepEqual(deliveries.map(delivery => delivery.status), [200, 200, 200]);
+  assert.equal(deliveries.reduce((count, delivery) => count + delivery.data.queued, 0), 1);
+  const jobFromGitHub = await Deployment.findOne({ 'github.runId': 101 });
+  assert.equal(jobFromGitHub.gitRef, testedCommit);
+  assert.equal(jobFromGitHub.status, 'pending');
+  await webhook('in_progress');
+  assert.equal((await webhook('completed', { run_attempt: 2 })).data.queued, 1);
+  const activity = (await request(configPath, { token: operator })).data;
+  assert.equal(activity.runs.length, 4);
+  assert.equal(activity.runs.find(run => run.runId === 102).conclusion, 'failure');
+  assert.equal(activity.runs.find(run => run.runId === 103).deployment, null);
+  const completed = activity.runs.find(run => run.runId === 101 && run.attempt === 1);
+  assert.equal(completed.status, 'completed');
+  assert.equal(completed.deployment.id, jobFromGitHub.id);
+
+  const { isStillEnabled } = require('../src/services/github.service');
+  assert.equal(isStillEnabled(await Site.findById(tracked.id), jobFromGitHub.github), true);
+  await request(configPath, { token: admin, method: 'PUT', body: { triggers: [] } });
+  assert.equal((await webhook('completed', { run_attempt: 3 })).data.watched, 0);
+  assert.equal(isStillEnabled(await Site.findById(tracked.id), jobFromGitHub.github), false);
+
 });

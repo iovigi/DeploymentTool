@@ -11,6 +11,8 @@ app.use((req, res, next) => {
   if (req.path.startsWith('/api/') || req.path === '/mcp') res.set('Cache-Control', 'no-store');
   next();
 });
+app.post('/api/github/webhook', express.raw({ type: 'application/json', limit: '2mb', inflate: false }),
+  require('./services/github.service').receive);
 app.use(express.json({ limit: '128kb', inflate: false }));
 app.use((req, res, next) => {
   req.body = req.body || {};

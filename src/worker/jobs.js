@@ -1,6 +1,7 @@
 const path = require('node:path').win32;
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
+const { isStillEnabled } = require('../services/github.service');
 const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
@@ -174,13 +175,27 @@ async function runOperation(operation) {
 async function deploy(deployment, log) {
   const site = await getSite(deployment.site);
   if (site.provisioning) throw new Error('Complete site provisioning first');
+  const github = deployment.github?.key ? deployment.github : null;
+  if (github && !isStillEnabled(site, github)) {
+    throw new Error('The GitHub Actions trigger no longer allows this deployment');
+  }
   await iis(site, 'verify');
-  if (site.preDeployScript) {
+  async function preDeploy() {
+    if (!site.preDeployScript) return;
     log('Running approved pre-deploy task');
     await runApproved(service.hashScript(site.preDeployScript));
   }
-  await git.cloneOrFetch(site.gitRepo, site.physicalPath, log);
-  const commit = await git.checkout(site.physicalPath, deployment.gitRef, log);
+
+  let commit;
+  if (github) {
+    log(`GitHub Actions run ${github.runId}, attempt ${github.attempt} on ${github.branch}`);
+    await git.cloneOrFetch(site.gitRepo, site.physicalPath, log, { branch: github.branch });
+    commit = await git.checkoutVerifiedWorkflow(site.physicalPath, github.branch, deployment.gitRef, log, preDeploy);
+  } else {
+    await preDeploy();
+    await git.cloneOrFetch(site.gitRepo, site.physicalPath, log);
+    commit = await git.checkout(site.physicalPath, deployment.gitRef, log);
+  }
   if (site.postDeployScript) {
     log('Running approved post-deploy task');
     await runApproved(service.hashScript(site.postDeployScript));

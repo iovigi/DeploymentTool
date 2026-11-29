@@ -213,6 +213,7 @@ async function sites() {
                 <td class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
                     ${s.gitRepo && !s.provisioning ? `<button onclick="openDeployModal('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning ? `<button onclick="openGitHubActions('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${state.user.role === 'admin' ? `
                       ${!s.provisioning ? `<button onclick="openSiteSecrets('${s._id}')" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
                       <button onclick="openSiteModal('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
@@ -985,6 +986,95 @@ async function openSiteSecrets(id) {
       </form>
     </div>`);
     queueForm('secret-binding-form', `/sites/${id}/secrets`, 'PUT', values => ({ ...values, secret: values.secret || null }));
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+function addGitHubTrigger(rows, trigger = {}) {
+  const row = document.createElement('fieldset');
+  row.className = 'grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-3';
+  row.innerHTML = `
+    <label class="text-xs">Workflow ID<input type="number" min="1" required value="${escHtml(trigger.workflowId)}" name="workflowId" class="${inputStyle}"></label>
+    <label class="text-xs">Branch<input required maxlength="200" value="${escHtml(trigger.branch || 'main')}" name="branch" class="${inputStyle}"></label>
+    <label class="col-span-2 text-xs">Event<select name="event" class="${inputStyle}">
+      <option value="push">Push</option><option value="workflow_dispatch">Manual workflow run</option>
+    </select></label>
+    <label class="text-xs"><input type="checkbox" name="enabled" ${trigger.enabled !== false ? 'checked' : ''}> Enabled</label>
+    <label class="text-xs"><input type="checkbox" name="autoDeploy" ${trigger.autoDeploy ? 'checked' : ''}> Deploy after success</label>
+    <button type="button" class="text-xs text-red-700 text-left">Remove trigger</button>`;
+  row.querySelector('[name=event]').value = trigger.event || 'push';
+  row.querySelector('button').onclick = () => row.remove();
+  rows.appendChild(row);
+}
+
+async function openGitHubActions(id) {
+  try {
+    const value = await api('GET', `/sites/${id}/github`);
+    const admin = state.user.role === 'admin';
+    openModal(`<div class="p-6 space-y-4">
+      <h2 class="font-semibold text-lg">GitHub Actions</h2>
+      <p class="text-sm text-slate-600">${value.repository ? escHtml(value.repository) : 'Set a GitHub HTTPS repository for this site.'}</p>
+      ${!value.webhookEnabled ? '<p class="text-sm text-amber-800">The dashboard webhook secret is unset.</p>' : ''}
+      ${value.configuredRepository && value.configuredRepository !== value.repository ?
+        '<p class="text-sm text-amber-800">Save the triggers again to use this site’s current repository.</p>' : ''}
+      ${admin && (value.repository || value.triggers.length) ? `
+        <form id="github-trigger-form" class="space-y-3">
+          <div id="github-trigger-rows" class="space-y-2"></div>
+          ${value.repository ? '<button type="button" id="add-github-trigger" class="text-indigo-700 text-sm">+ Add trigger</button>' : ''}
+          <button type="submit" class="${buttonStyle}">Save triggers</button>
+          <div class="text-red-700 text-sm" data-error></div>
+        </form>` : ''}
+      <section>
+        <h3 class="font-semibold text-sm mb-2">Recent runs</h3>
+        <div id="github-runs" class="divide-y divide-slate-100" aria-live="polite"></div>
+      </section>
+    </div>`);
+    const view = document.getElementById('github-runs');
+    const form = document.getElementById('github-trigger-form');
+    function showRuns(data) {
+      view.innerHTML = data.runs.length ? data.runs.map(run => `<div class="py-2 text-sm">
+        <div class="flex flex-wrap gap-x-3">
+          <a class="text-indigo-700 underline" href="https://github.com/${escHtml(run.repository)}/actions/runs/${run.runId}" target="_blank" rel="noopener noreferrer">
+            ${escHtml(run.workflowName || 'Workflow ' + run.workflowId)}
+          </a>
+          <span>${escHtml(run.conclusion || run.status.replace('_', ' '))}</span>
+          ${run.deployment ? `<button type="button" class="text-indigo-700 underline" onclick="showDeploymentLogs('${run.deployment.id}')">Deployment ${escHtml(run.deployment.status)}</button>` : ''}
+        </div>
+        <p class="text-xs text-slate-500">${escHtml(run.branch)} · ${escHtml(run.commit.slice(0, 8))} · Attempt ${run.attempt} · ${fmtDate(run.runUpdatedAt)}</p>
+      </div>`).join('') : '<p class="text-sm text-slate-500">No matching workflow runs received.</p>';
+    }
+    showRuns(value);
+    if (form) {
+      const rows = document.getElementById('github-trigger-rows');
+      for (const trigger of value.triggers) addGitHubTrigger(rows, trigger);
+      const add = document.getElementById('add-github-trigger');
+      if (add) add.onclick = () => { if (rows.children.length < 20) addGitHubTrigger(rows); };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('[type=submit]');
+        const error = form.querySelector('[data-error]');
+        error.textContent = '';
+        button.disabled = true;
+        try {
+          const triggers = [...rows.children].map(row => ({
+            workflowId: Number(row.querySelector('[name=workflowId]').value),
+            branch: row.querySelector('[name=branch]').value.trim(),
+            event: row.querySelector('[name=event]').value,
+            enabled: row.querySelector('[name=enabled]').checked,
+            autoDeploy: row.querySelector('[name=autoDeploy]').checked,
+          }));
+          await api('PUT', `/sites/${id}/github`, { triggers });
+          toast('GitHub Actions triggers saved');
+        } catch (err) { error.textContent = err.message; }
+        finally { button.disabled = false; }
+      };
+    }
+    async function refresh() {
+      if (!view.isConnected || !state.token) return;
+      try { showRuns(await api('GET', `/sites/${id}/github`)); }
+      catch (err) { view.textContent = err.message; }
+      setTimeout(refresh, 5000);
+    }
+    setTimeout(refresh, 5000);
   } catch (err) { toast(err.message, 'error'); }
 }
 

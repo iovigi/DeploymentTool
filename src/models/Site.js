@@ -10,6 +10,14 @@ const bindingSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const githubTriggerSchema = new mongoose.Schema({
+  workflowId: { type: Number, required: true },
+  branch: { type: String, required: true },
+  event: { type: String, enum: ['push', 'workflow_dispatch'], required: true },
+  enabled: { type: Boolean, default: true },
+  autoDeploy: { type: Boolean, default: false },
+}, { _id: false });
+
 const siteSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
@@ -21,6 +29,8 @@ const siteSchema = new mongoose.Schema(
     runtime: { type: String, enum: ['unmanaged', 'net-v4', 'net-v2'], default: 'unmanaged' },
     secretBindings: { type: Map, of: String, default: {} },
     gitRepo: { type: String, default: '' },
+    githubRepository: String,
+    githubTriggers: [githubTriggerSchema],
     gitBranch: { type: String, default: 'main' },
     preDeployScript: { type: String, default: '' },
     postDeployScript: { type: String, default: '' },
@@ -30,5 +40,7 @@ const siteSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+siteSchema.index({ githubRepository: 1 });
 
 module.exports = mongoose.model('Site', siteSchema);

@@ -2,6 +2,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
 const service = require('./management.service');
+const github = require('./github.service');
 const Deployment = require('../models/Deployment');
 const { enqueueDeployment } = require('../controllers/deployments.controller');
 
@@ -28,7 +29,12 @@ function createMcpServer(user) {
     return record;
   }, true);
 
+  tool('get_github_actions', 'Read a site’s GitHub Actions triggers, workflow runs and linked deployment status',
+    service.siteId, ({ id }) => github.activity(id), true);
+
   if (admin) {
+    tool('set_github_triggers', 'Replace a site’s GitHub Actions triggers. An empty list disables all triggers.',
+      github.triggerConfig, github.configure);
     function queue(name, description, kind, schema) {
       tool(name, description, schema, args => service.enqueue(kind, args, user));
     }
