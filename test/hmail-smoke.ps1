@@ -9,9 +9,15 @@ function Invoke-Mail($request) {
     $request.adminPassword = $adminPassword
     $script = Join-Path $PSScriptRoot '..\scripts\windows\hmail.ps1'
     $json = $request | ConvertTo-Json -Depth 6 -Compress
-    $result = $json | & powershell.exe -NoProfile -NonInteractive -File $script
-    if ($LASTEXITCODE -ne 0) { throw 'hMailServer helper failed' }
-    return $result | ConvertFrom-Json
+    $preference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $result = @($json | & powershell.exe -NoProfile -NonInteractive -File $script 2>&1)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $preference }
+    $output = ($result | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    if ($code -ne 0) { throw $output }
+    return $output | ConvertFrom-Json
 }
 
 try {

@@ -188,4 +188,6 @@ Run the dashboard with `npm start`. The Windows worker starts with `npm run work
 
 The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, applies a fixture secret, restarts IIS on the test runner and executes an approved task under a local standard account. Run it through GitHub Actions or with `powershell -File test/windows-smoke.ps1` on an isolated Windows Server.
 
-The Windows checks also cover appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.
+The Windows checks also cover appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer, including a check that rejects a local forwarding loop. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.
+
+Update this README alongside changes to functionality, configuration, APIs and verification.
