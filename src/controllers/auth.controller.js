@@ -3,13 +3,13 @@ const User = require('../models/User');
 
 function signToken(id) {
   return jwt.sign({ id }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '24h',
+    expiresIn: process.env.JWT_EXPIRES_IN || '8h',
   });
 }
 
 async function login(req, res) {
   const { username, password } = req.body;
-  if (!username || !password) {
+  if (typeof username !== 'string' || !username || typeof password !== 'string' || !password) {
     return res.status(400).json({ error: 'Username and password required' });
   }
 
@@ -28,7 +28,7 @@ async function me(req, res) {
 
 async function changePassword(req, res) {
   const { currentPassword, newPassword } = req.body;
-  if (!currentPassword || !newPassword) {
+  if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
     return res.status(400).json({ error: 'Current and new password required' });
   }
 

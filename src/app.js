@@ -1,0 +1,51 @@
+const express = require('express');
+const mongoose = require('mongoose');
+const path = require('node:path');
+const { authenticate } = require('./middleware/auth');
+const { handleMcp } = require('./services/mcp.service');
+
+const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  if (req.path.startsWith('/api/') || req.path === '/mcp') res.set('Cache-Control', 'no-store');
+  next();
+});
+app.use(express.json({ limit: '128kb', inflate: false }));
+app.use((req, res, next) => {
+  req.body = req.body || {};
+  next();
+});
+app.use(express.static(path.join(__dirname, '../public')));
+app.get('/healthz', (req, res) => {
+  if (mongoose.connection.readyState !== 1) return res.sendStatus(503);
+  res.set('X-DeploymentTool-Health', 'ready').status(200).end();
+});
+app.use('/api/auth', require('./routes/auth.routes'));
+app.use('/api/sites', require('./routes/sites.routes'));
+app.use('/api/deployments', require('./routes/deployments.routes'));
+app.use('/api/scripts', require('./routes/scripts.routes'));
+app.use('/api/users', require('./routes/users.routes'));
+app.use('/api/management', require('./routes/management.routes'));
+app.all('/mcp', authenticate, handleMcp);
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint not found' }));
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, '../public', 'index.html')));
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err.name === 'ZodError') return res.status(400).json({
+    error: err.issues.map(issue => [issue.path.join('.'), issue.message].filter(Boolean).join(' — ')).join('; '),
+  });
+  if (err.name === 'ValidationError' || err.name === 'CastError') {
+    return res.status(400).json({ error: 'Invalid request data' });
+  }
+  if (err.code === 11000) return res.status(409).json({ error: 'Record already exists' });
+  if (err.status >= 400 && err.status < 500) return res.status(err.status).json({
+    error: err.type ? 'Invalid request body' : err.message,
+  });
+  console.error('Request failed:', err.name, err.code || '');
+  res.status(500).json({ error: 'Request could not be completed' });
+});
+
+module.exports = app;

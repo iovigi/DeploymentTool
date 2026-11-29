@@ -6,16 +6,13 @@ async function authenticate(req, res, next) {
   let token = null;
   if (header && header.startsWith('Bearer ')) {
     token = header.slice(7);
-  } else if (req.query.token) {
-    // SSE connections (EventSource) cannot set headers, so accept token in query param
-    token = req.query.token;
   }
 
   if (!token) {
     return res.status(401).json({ error: 'No token provided' });
   }
   try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     const user = await User.findById(payload.id).select('-password');
     if (!user || !user.active) {
       return res.status(401).json({ error: 'User not found or inactive' });

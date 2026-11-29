@@ -26,7 +26,7 @@ function toast(msg, type = 'success') {
   const inner = document.getElementById('toast-inner');
   const colors = { success: 'bg-green-600', error: 'bg-red-600', info: 'bg-indigo-600' };
   inner.className = `px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white flex items-center gap-2 ${colors[type] || colors.info}`;
-  inner.innerHTML = `<span>${type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ'}</span> ${msg}`;
+  inner.innerHTML = `<span>${type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ'}</span> ${escHtml(msg)}`;
   el.classList.remove('hide');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hide'), 3500);
@@ -69,9 +69,8 @@ function showApp() {
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('app-view').classList.remove('hidden');
   document.getElementById('sidebar-user').textContent = `${state.user.username} (${state.user.role})`;
-  if (state.user.role !== 'admin') {
-    document.querySelectorAll('.admin-only').forEach((el) => el.classList.add('hidden'));
-  }
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.user.role !== 'admin'));
+  if (state.user.role !== 'admin' && ['scripts', 'vaultPage', 'operations', 'users'].includes(state.page)) state.page = 'dashboard';
   navigate(state.page);
 }
 
@@ -98,23 +97,25 @@ function navigate(page) {
   document.querySelectorAll('.nav-link').forEach((el) => {
     el.classList.toggle('active', el.dataset.page === page);
   });
-  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', users: 'Users' };
+  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users' };
   document.getElementById('page-title').textContent = titles[page] || page;
   document.getElementById('page-action').innerHTML = '';
-  const pages = { dashboard, sites, deployments, scripts, users };
+  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users };
   if (pages[page]) pages[page]();
 }
 
 /* ===== HELPERS ===== */
 function badge(status) {
-  return `<span class="badge-${status || 'unknown'}">${status || 'unknown'}</span>`;
+  const label = ['pending', 'running', 'success', 'failed'].includes(status) ? status : 'unknown';
+  return `<span class="badge-${label}">${label}</span>`;
 }
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleString();
 }
 function escHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 /* ===== DASHBOARD ===== */
@@ -160,7 +161,7 @@ async function dashboard() {
         </div>
       </div>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${err.message}</div>`;
+    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
 }
 
@@ -206,15 +207,16 @@ async function sites() {
               <tr class="hover:bg-slate-50">
                 <td class="px-6 py-3 font-semibold">${escHtml(s.name)}</td>
                 <td class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
-                <td class="px-6 py-3">${iisStateBadge(s.iisState)}</td>
+                <td class="px-6 py-3">${s.provisioning ? badge('pending') : iisStateBadge(s.iisState)}</td>
                 <td class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
                 <td class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
                 <td class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
-                    ${s.gitRepo ? `<button onclick="openDeployModal('${s._id}','${escHtml(s.name)}')" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${s.gitRepo && !s.provisioning ? `<button onclick="openDeployModal('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
                     ${state.user.role === 'admin' ? `
-                      <button onclick="openSiteModal('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>
-                      <button onclick="deleteSite('${s._id}','${escHtml(s.name)}')" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>
+                      ${!s.provisioning ? `<button onclick="openSiteSecrets('${s._id}')" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
+                      <button onclick="openSiteModal('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
+                      <button onclick="deleteSite('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>
                     ` : ''}
                   </div>
                 </td>
@@ -223,7 +225,7 @@ async function sites() {
         </table>
       </div>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${err.message}</div>`;
+    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
 }
 
@@ -235,11 +237,10 @@ function iisStateBadge(state) {
 async function openSiteModal(id) {
   let site = null;
   if (id) {
-    try { site = await api('GET', `/sites/${id}`); } catch {}
+    try { site = await api('GET', `/sites/${id}`); } catch (err) { return toast(err.message, 'error'); }
   }
   const v = site || {};
   const bindings = v.bindings || [{ protocol: 'http', port: 80, hostname: '' }];
-  const b = bindings[0] || {};
 
   openModal(`
     <div class="p-6">
@@ -252,33 +253,25 @@ async function openSiteModal(id) {
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 ${id ? 'bg-slate-100' : ''}"/>
           </div>
           <div class="col-span-2">
-            <label class="block text-sm font-medium text-slate-700 mb-1">Physical Path *</label>
-            <input name="physicalPath" value="${escHtml(v.physicalPath || '')}" required
-              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-            <p class="text-xs text-slate-400 mt-1">e.g. C:\\inetpub\\wwwroot\\mysite</p>
+            <label class="block text-sm font-medium text-slate-700 mb-1">Physical Path</label>
+            <input name="physicalPath" value="${escHtml(v.physicalPath)}" ${id ? 'disabled' : ''}
+              placeholder="Generate directory under the managed root"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"/>
           </div>
-          <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">App Pool Name</label>
-            <input name="appPoolName" value="${escHtml(v.appPoolName || '')}" placeholder="${v.name ? v.name + 'Pool' : 'auto'}"
-              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">Protocol</label>
-            <select name="protocol" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="http" ${b.protocol === 'http' ? 'selected' : ''}>HTTP</option>
-              <option value="https" ${b.protocol === 'https' ? 'selected' : ''}>HTTPS</option>
+          <div class="col-span-2">
+            <label class="block text-sm font-medium text-slate-700 mb-1">Application pool runtime</label>
+            <select name="runtime" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              ${id ? '<option value="">Keep current runtime</option>' : ''}
+              <option value="unmanaged">No managed code (static, ASP.NET Core, Node, PHP)</option>
+              <option value="net-v4">.NET Framework v4</option>
+              <option value="net-v2">.NET Framework v2</option>
             </select>
           </div>
-          <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">Port</label>
-            <input name="port" type="number" value="${b.port || 80}"
-              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-          </div>
-          <div>
-            <label class="block text-sm font-medium text-slate-700 mb-1">Hostname</label>
-            <input name="hostname" value="${escHtml(b.hostname || '')}" placeholder="Leave blank for all"
-              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-          </div>
+          <fieldset class="col-span-2 space-y-2">
+            <legend class="font-medium text-sm text-slate-700">IIS bindings</legend>
+            <div id="site-bindings" class="space-y-2"></div>
+            <button type="button" id="add-binding" class="text-indigo-700 text-sm">+ Add binding</button>
+          </fieldset>
           <div class="col-span-2">
             <label class="block text-sm font-medium text-slate-700 mb-1">Git Repository URL</label>
             <input name="gitRepo" value="${escHtml(v.gitRepo || '')}" placeholder="https://github.com/org/repo.git"
@@ -313,13 +306,25 @@ async function openSiteModal(id) {
       </form>
     </div>`);
 
+  const rows = document.getElementById('site-bindings');
+  for (const binding of bindings) addSiteBinding(rows, binding);
+  document.getElementById('add-binding').onclick = () => {
+    if (rows.children.length < 10) addSiteBinding(rows);
+  };
   document.getElementById('site-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     const payload = {
-      physicalPath: f.get('physicalPath'),
-      appPoolName: f.get('appPoolName'),
-      bindings: [{ protocol: f.get('protocol'), port: parseInt(f.get('port')), hostname: f.get('hostname') || '' }],
+      ...(f.get('physicalPath') && { physicalPath: f.get('physicalPath') }),
+      ...(f.get('runtime') && { runtime: f.get('runtime') }),
+      bindings: [...rows.children].map(row => {
+        const protocol = row.querySelector('[name=protocol]').value;
+        return {
+          protocol, port: Number(row.querySelector('[name=port]').value),
+          hostname: row.querySelector('[name=hostname]').value,
+          ...(protocol === 'https' && { certificateThumbprint: row.querySelector('[name=certificate]').value.trim() }),
+        };
+      }),
       gitRepo: f.get('gitRepo'),
       gitBranch: f.get('gitBranch'),
       preDeployScript: f.get('preDeployScript'),
@@ -331,9 +336,9 @@ async function openSiteModal(id) {
     try {
       if (id) await api('PUT', `/sites/${id}`, payload);
       else await api('POST', '/sites', payload);
-      toast(`Site ${id ? 'updated' : 'created'} successfully`);
+      toast('Site change queued');
       closeModal();
-      sites();
+      navigate('operations');
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -345,8 +350,8 @@ async function deleteSite(id, name) {
   if (!confirm(`Delete site "${name}"? This will remove it from IIS but NOT delete files.`)) return;
   try {
     await api('DELETE', `/sites/${id}`);
-    toast('Site deleted');
-    sites();
+    toast('Site removal queued');
+    navigate('operations');
   } catch (err) {
     toast(err.message, 'error');
   }
@@ -404,7 +409,7 @@ async function loadRefs(siteId) {
     const refs = await api('GET', `/sites/${siteId}/refs`);
     const input = document.getElementById('deploy-ref');
     container.innerHTML = refs.map((r) => `
-      <button type="button" onclick="document.getElementById('deploy-ref').value='${escHtml(r.name)}'"
+      <button type="button" onclick="document.getElementById('deploy-ref').value=this.dataset.ref" data-ref="${escHtml(r.name)}"
         class="text-xs ${r.type === 'branch' ? 'bg-indigo-100 text-indigo-700' : 'bg-green-100 text-green-700'} px-2 py-0.5 rounded-full hover:opacity-80 transition-opacity">
         ${r.type === 'branch' ? '⎇' : '🏷'} ${escHtml(r.name)}
       </button>`).join('');
@@ -456,7 +461,7 @@ async function deployments() {
         </table>
       </div>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${err.message}</div>`;
+    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
 }
 
@@ -467,37 +472,28 @@ function showDeploymentLogs(id) {
         <h2 class="text-lg font-bold text-slate-800">Deployment Logs</h2>
         <span id="dep-status-badge"></span>
       </div>
-      <div id="log-box" class="bg-slate-900 rounded-xl p-4 h-96 overflow-y-auto space-y-0.5"></div>
-      <button onclick="closeModal()" class="mt-4 w-full border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Close</button>
+      <pre id="log-box" class="bg-slate-900 text-slate-100 text-sm rounded-xl p-4 h-96 overflow-y-auto whitespace-pre-wrap"></pre>
+      <button onclick="closeModal()" class="mt-4 w-full border border-slate-300 rounded-lg py-2">Close</button>
     </div>`);
-
   const logBox = document.getElementById('log-box');
   const statusBadge = document.getElementById('dep-status-badge');
-
-  const es = new EventSource(`/api/deployments/${id}/stream?token=${state.token}`);
-
-  es.onmessage = (e) => {
-    const data = JSON.parse(e.data);
-    if (data.log) {
-      const div = document.createElement('div');
-      div.className = 'log-line ' + (data.log.includes('ERROR') || data.log.includes('[stderr]') ? 'error' : 'info');
-      div.textContent = data.log;
-      logBox.appendChild(div);
-      logBox.scrollTop = logBox.scrollHeight;
-    }
-    if (data.status) {
-      statusBadge.innerHTML = badge(data.status);
-    }
-    if (data.done) {
-      es.close();
-    }
-  };
-  es.onerror = () => es.close();
+  async function refresh() {
+    if (!logBox.isConnected || !state.token) return;
+    try {
+      const record = await api('GET', `/deployments/${id}`);
+      statusBadge.innerHTML = badge(record.status);
+      if (record.logs.length !== Number(logBox.dataset.lines || 0)) {
+        logBox.textContent = record.logs.join('\n');
+        logBox.dataset.lines = record.logs.length;
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+      if (['pending', 'running'].includes(record.status)) setTimeout(refresh, 1500);
+    } catch (err) { logBox.textContent = err.message; }
+  }
+  refresh();
 }
 
 /* ===== SCRIPTS ===== */
-let activeScript = null;
-let scriptEventSource = null;
 
 async function scripts() {
   const content = document.getElementById('page-content');
@@ -523,7 +519,7 @@ async function scripts() {
                 </div>
                 <div class="flex gap-1">
                   <button onclick="event.stopPropagation(); openScriptModal('${s._id}')" class="text-slate-400 hover:text-indigo-600 text-xs px-2 py-1">✏️</button>
-                  <button onclick="event.stopPropagation(); deleteScript('${s._id}','${escHtml(s.name)}')" class="text-slate-400 hover:text-red-500 text-xs px-2 py-1">🗑️</button>
+                  <button onclick="event.stopPropagation(); deleteScript('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-slate-400 hover:text-red-500 text-xs px-2 py-1">🗑️</button>
                 </div>
               </div>`).join('') : '<div class="px-4 py-8 text-center text-slate-400 text-sm">No scripts yet</div>'}
           </div>
@@ -534,7 +530,7 @@ async function scripts() {
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200">
             <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
               <div class="flex items-center gap-3">
-                <span class="font-semibold text-slate-700 text-sm" id="script-editor-title">Ad-hoc Script</span>
+                <span class="font-semibold text-slate-700 text-sm" id="script-editor-title">PowerShell script</span>
                 <select id="script-type-select" class="text-xs border border-slate-300 rounded px-2 py-1">
                   <option value="powershell">PowerShell</option>
                   <option value="batch">Batch</option>
@@ -545,6 +541,7 @@ async function scripts() {
                 ▶ Run
               </button>
             </div>
+            <p class="px-4 py-2 text-sm text-slate-600">Execution requires approval of the exact script on the Windows server.</p>
             <textarea id="script-editor" rows="12" placeholder="# Write your script here..."
               class="w-full px-4 py-3 text-sm font-mono text-slate-700 focus:outline-none resize-none border-0"></textarea>
           </div>
@@ -558,14 +555,13 @@ async function scripts() {
         </div>
       </div>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${err.message}</div>`;
+    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
 }
 
 async function selectScript(id) {
   try {
     const s = await api('GET', `/scripts/${id}`);
-    activeScript = s;
     document.getElementById('script-editor').value = s.content;
     document.getElementById('script-type-select').value = s.type;
     document.getElementById('script-editor-title').textContent = s.name;
@@ -578,44 +574,31 @@ function clearOutput() {
   document.getElementById('script-output').innerHTML = '';
 }
 
-function runScript() {
+async function runScript() {
   const content = document.getElementById('script-editor').value;
   const type = document.getElementById('script-type-select').value;
-  if (!content.trim()) { toast('Script is empty', 'error'); return; }
-
-  if (scriptEventSource) scriptEventSource.close();
-
-  const output = document.getElementById('script-output');
-  output.innerHTML = '';
-
-  const ts = new Date().toLocaleTimeString();
-  appendOutput(`▶ Running ${type} script at ${ts}...`, 'text-yellow-400');
-
-  const form = JSON.stringify({ content, type });
-  fetch('/api/scripts/run', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-    body: form,
-  }).then(async (res) => {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split('\n\n');
-      buffer = parts.pop();
-      for (const part of parts) {
-        if (!part.startsWith('data:')) continue;
-        try {
-          const data = JSON.parse(part.slice(5).trim());
-          if (data.log) appendOutput(data.log, data.log.includes('[stderr]') ? 'text-red-400' : 'text-green-300');
-          if (data.done) appendOutput(`✓ Exited with code ${data.exitCode}`, data.exitCode === 0 ? 'text-green-400' : 'text-red-400');
-        } catch {}
-      }
-    }
-  }).catch((err) => appendOutput(`Error: ${err.message}`, 'text-red-400'));
+  const button = document.getElementById('run-script-btn');
+  button.disabled = true;
+  clearOutput();
+  try {
+    const job = await api('POST', '/scripts/run', { content, type });
+    appendOutput(`Queued ${job._id}`);
+    appendOutput(`Approval SHA-256 ${job.hash}`);
+    if (!document.getElementById('script-output')) return;
+    const update = async () => {
+      if (!button.isConnected || !state.token) return;
+      try {
+        const result = await api('GET', `/management/operations/${job._id}`);
+        if (['pending', 'running'].includes(result.status)) return setTimeout(update, 1500);
+        appendOutput(result.error || 'Approved script completed', result.error ? 'text-red-400' : 'text-green-300');
+      } catch (err) { appendOutput(err.message, 'text-red-400'); }
+      button.disabled = false;
+    };
+    update();
+  } catch (err) {
+    appendOutput(err.message, 'text-red-400');
+    button.disabled = false;
+  }
 }
 
 function appendOutput(text, colorClass) {
@@ -734,7 +717,7 @@ async function users() {
                 <td class="px-6 py-3">
                   <div class="flex gap-2">
                     <button onclick="openUserModal('${u._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>
-                    ${u._id !== state.user._id ? `<button onclick="deleteUser('${u._id}','${escHtml(u.username)}')" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>` : ''}
+                    ${u._id !== state.user._id ? `<button onclick="deleteUser('${u._id}', this.dataset.name)" data-name="${escHtml(u.username)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>` : ''}
                   </div>
                 </td>
               </tr>`).join('')}
@@ -742,7 +725,7 @@ async function users() {
         </table>
       </div>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${err.message}</div>`;
+    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
 }
 
@@ -822,9 +805,212 @@ async function deleteUser(id, name) {
   }
 }
 
+const inputStyle = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm';
+const buttonStyle = 'bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg';
+const panelStyle = 'bg-white rounded-xl border border-slate-200 p-4';
+
+function addSiteBinding(rows, value = { protocol: 'http', port: 80 }) {
+  const row = document.createElement('div');
+  row.className = 'grid grid-cols-2 gap-2 rounded-lg border border-slate-200 p-2';
+  row.innerHTML = `
+    <label class="text-xs">Protocol<select name="protocol" class="${inputStyle}">
+      <option value="http">HTTP</option><option value="https">HTTPS</option>
+    </select></label>
+    <label class="text-xs">Port<input name="port" type="number" min="1" max="65535" required value="${escHtml(value.port)}" class="${inputStyle}"></label>
+    <label class="text-xs col-span-2">Hostname<input name="hostname" value="${escHtml(value.hostname)}" class="${inputStyle}"></label>
+    <label class="text-xs col-span-2">Certificate thumbprint<input name="certificate" value="${escHtml(value.certificateThumbprint)}" class="${inputStyle}"></label>
+    <button type="button" class="text-xs text-red-700 text-left">Remove binding</button>`;
+  const protocol = row.querySelector('[name=protocol]');
+  const cert = row.querySelector('[name=certificate]');
+  protocol.value = value.protocol;
+  const sync = () => {
+    cert.parentElement.classList.toggle('hidden', protocol.value !== 'https');
+    cert.required = protocol.value === 'https';
+  };
+  protocol.addEventListener('change', sync);
+  row.querySelector('button').onclick = () => { if (rows.children.length > 1) row.remove(); };
+  sync();
+  rows.appendChild(row);
+}
+
+function table(headers, rows) {
+  return `<div class="overflow-auto"><table class="w-full text-left text-sm">
+    <thead class="text-slate-500"><tr>${headers.map(header => `<th class="p-2">${escHtml(header)}</th>`).join('')}</tr></thead>
+    <tbody class="divide-y divide-slate-100">${rows.map(row => `<tr>${row.map(cell =>
+      `<td class="px-2 py-2 align-top">${escHtml(cell)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function formatSize(value) {
+  if (!Number.isFinite(value)) return '—';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+async function serverPage() {
+  const content = document.getElementById('page-content');
+  const view = document.createElement('div');
+  view.className = 'space-y-4';
+  view.textContent = 'Loading…';
+  content.replaceChildren(view);
+  if (state.user.role === 'admin') {
+    const button = document.createElement('button');
+    button.className = buttonStyle;
+    button.textContent = 'Restart IIS';
+    document.getElementById('page-action').replaceChildren(button);
+    button.onclick = async () => {
+      if (!confirm('Restart all IIS sites? This also briefly interrupts this dashboard.')) return;
+      button.disabled = true;
+      try {
+        await api('POST', '/management/iis/restart', { confirm: true });
+        toast('IIS restart queued');
+        navigate('operations');
+      } catch (err) {
+        toast(err.message, 'error');
+        button.disabled = false;
+      }
+    };
+  }
+  async function refresh() {
+    if (!view.isConnected || !state.token) return;
+    try {
+      const { status, sampledAt, iis, metrics, events, technologies, errors } = await api('GET', '/management/server');
+      const memory = metrics?.memoryBytes;
+      const free = metrics?.freeMemoryBytes;
+      const health = iis?.health;
+      const sections = [
+        `<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
+          ${statCard('⬡', 'Worker', status, status === 'online' ? 'green' : 'indigo')}
+          ${statCard('↗', 'Server CPU', Number.isFinite(metrics?.cpuPercent) ? metrics.cpuPercent + '%' : '—', 'indigo')}
+          ${statCard('▤', 'Available RAM', Number.isFinite(free) ? formatSize(free) + ' / ' + formatSize(memory) : '—', 'indigo')}
+        </div>
+        <p class="text-xs text-slate-500">${sampledAt ? 'Sampled ' + fmtDate(sampledAt) : 'Waiting for the first worker sample'}</p>`,
+      ];
+      if (iis) sections.push(`<section class="${panelStyle}"><h2 class="font-semibold">IIS status</h2>
+        <p class="text-sm py-2">Management health check: ${health?.ok ? 'Healthy (HTTP 200)' : escHtml(health?.statusCode || health?.error || 'Unavailable')}</p>
+        ${table(['Service', 'State'], (iis.services || []).map(s => [s.name, s.status]))}
+        ${table(['Site', 'App pool', 'State'], (iis.sites || []).map(s => [s.name, s.pool, s.state]))}</section>`);
+      if (metrics?.disks?.length) sections.push(`<section class="${panelStyle}"><h2 class="font-semibold">Local disks</h2>
+        ${table(['Drive', 'Free', 'Capacity'], metrics.disks.map(d => [d.drive, formatSize(d.freeBytes), formatSize(d.bytes)]))}</section>`);
+      const groups = [['CPU', 'cpuPercent', n => n + '%'], ['RAM', 'memoryBytes', formatSize],
+        ['I/O', 'ioBytesPerSecond', n => formatSize(n) + '/s']];
+      sections.push(`<div class="grid gap-3 xl:grid-cols-3">${groups.filter(([, key]) => metrics?.[key + 'Leaders']?.length)
+        .map(([label, key, display]) => `<section class="${panelStyle}"><h2 class="font-semibold">Top processes by ${label}</h2>
+          ${table(['Process', 'PID', label], metrics[key + 'Leaders'].map(p => [p.name, p.id, display(p[key])]))}</section>`).join('')}</div>`);
+      if (technologies) sections.push(`<details class="${panelStyle}"><summary class="cursor-pointer font-semibold">Installed IIS technologies</summary>
+        ${table(['Component', 'Detected'], [
+          ['Windows', metrics?.os], ['IIS', technologies.iisVersion],
+          ['Runtime modes in existing pools', technologies.runtimeVersions?.join(', ')],
+          ['Global modules', technologies.modules?.join(', ')], ['Handler mappings', technologies.handlers?.join(', ')],
+          ['Database and mail services', technologies.localServices?.map(service => `${service.name} (${service.status})`).join(', ')],
+        ])}</details>`);
+      if (events) sections.push(`<section class="${panelStyle}"><h2 class="font-semibold">Recent Windows events</h2>
+        ${events.length ? table(['Time', 'Log', 'Level', 'Event', 'Details'], [...events].sort((a, b) => b.time.localeCompare(a.time))
+          .map(event => [fmtDate(event.time), event.log, event.level, `${event.source} #${event.id}`, event.message])) :
+        '<p class="text-sm text-slate-500 py-2">No recent warning or error events in the sample.</p>'}</section>`);
+      if (errors?.length) sections.push(`<p class="text-sm text-amber-800">${escHtml(errors.join(' · '))}</p>`);
+      view.innerHTML = sections.join('');
+    } catch (err) { view.textContent = err.message; }
+    setTimeout(refresh, 15000);
+  }
+  refresh();
+}
+
+async function operations() {
+  const view = document.createElement('div');
+  view.className = panelStyle;
+  view.textContent = 'Loading…';
+  document.getElementById('page-content').replaceChildren(view);
+  async function refresh() {
+    if (!view.isConnected || !state.token) return;
+    try {
+      const jobs = await api('GET', '/management/operations');
+      view.innerHTML = jobs.length ? table(['Queued', 'Job', 'Requested by', 'Status', 'Result', 'ID'],
+        jobs.map(job => [fmtDate(job.createdAt), job.kind, job.requestedBy, job.status,
+          job.error || (job.result && JSON.stringify(job.result)) || '', job._id])) : 'No worker jobs yet.';
+    } catch (err) { view.textContent = err.message; }
+    setTimeout(refresh, 2500);
+  }
+  refresh();
+}
+
+async function vaultPage() {
+  const content = document.getElementById('page-content');
+  document.getElementById('page-action').innerHTML = `<button class="${buttonStyle}" onclick="openVaultForm()">Add or rotate secret</button>`;
+  content.textContent = 'Loading…';
+  try {
+    const entries = await api('GET', '/management/vault');
+    if (state.page !== 'vaultPage') return;
+    content.innerHTML = `<div class="${panelStyle}">${entries.length ?
+      table(['Name', 'Type', 'Updated'], entries.map(entry => [entry.name, entry.kind, fmtDate(entry.updatedAt)])) :
+      'No Vault entries yet.'}</div>`;
+  } catch (err) { if (state.page === 'vaultPage') content.textContent = err.message; }
+}
+
+function openVaultForm() {
+  openModal(`<div class="p-6">
+    <h2 class="font-semibold mb-4">Add or rotate a Vault secret</h2>
+    <form id="vault-form" class="space-y-3">
+      <label class="block text-sm">Name<input name="name" required maxlength="64" placeholder="orders-db" class="${inputStyle}"></label>
+      <label class="block text-sm">Type<select name="kind" class="${inputStyle}">
+        <option value="database">Database</option><option value="smtp">SMTP</option><option value="service">Other service</option>
+      </select></label>
+      <label class="block text-sm">Secret value<input name="value" type="password" autocomplete="new-password" required class="${inputStyle}"></label>
+      <div class="text-red-700 text-sm" data-error></div>
+      <button class="${buttonStyle}">Queue save</button>
+    </form>
+  </div>`);
+  queueForm('vault-form', '/management/vault', 'POST', values => values);
+}
+
+async function openSiteSecrets(id) {
+  try {
+    const [site, entries] = await Promise.all([api('GET', `/sites/${id}`), api('GET', '/management/vault')]);
+    openModal(`<div class="p-6">
+      <h2 class="font-semibold mb-4">Vault bindings for ${escHtml(site.name)}</h2>
+      ${table(['Variable', 'Vault entry'], Object.entries(site.secretBindings || {}))}
+      <form id="secret-binding-form" class="space-y-3 mt-4">
+        <label class="block text-sm">Environment variable<input required name="environment" placeholder="DATABASE_URL" class="${inputStyle}"></label>
+        <label class="block text-sm">Vault entry<select name="secret" class="${inputStyle}">
+          <option value="">Detach from site</option>
+          ${entries.map(entry => `<option value="${escHtml(entry.name)}">${escHtml(entry.name)} (${escHtml(entry.kind)})</option>`).join('')}
+        </select></label>
+        <div class="text-red-700 text-sm" data-error></div>
+        <button class="${buttonStyle}">Queue binding change</button>
+      </form>
+    </div>`);
+    queueForm('secret-binding-form', `/sites/${id}/secrets`, 'PUT', values => ({ ...values, secret: values.secret || null }));
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+function queueForm(id, path, method, payload) {
+  document.getElementById(id).addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      await api(method, path, payload(Object.fromEntries(new FormData(form))));
+      closeModal();
+      navigate('operations');
+    } catch (err) {
+      form.querySelector('[data-error]').textContent = err.message;
+      button.disabled = false;
+    }
+  });
+}
+
 /* ===== INIT ===== */
-if (state.token && state.user) {
-  showApp();
+if (state.token) {
+  api('GET', '/auth/me').then(({ user }) => {
+    state.user = user;
+    showApp();
+  }).catch(showLogin);
 } else {
-  document.getElementById('login-view').classList.remove('hidden');
+  showLogin();
 }

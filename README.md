@@ -1,164 +1,132 @@
-# Deployment Tool
+# DeploymentTool
 
-Web-based IIS deployment management tool. Hosts in IIS via iisnode, connects to MongoDB, and provides a UI for managing IIS sites, running Git deployments, and executing scripts.
+Manage IIS sites, Git deployments, application credentials and Windows server health from a web dashboard, REST API or MCP client. The Express application can run inside the IIS instance it manages. A separate Windows service executes jobs and samples server health while IIS is unavailable.
 
-## Features
-
-- JWT authentication with admin and operator roles
-- Create and manage IIS sites via PowerShell WebAdministration
-- Deploy specific Git branches, tags, or commits to sites
-- Pre-deploy and post-deploy PowerShell script hooks per site
-- Save and run PowerShell or batch scripts with real-time output streaming
-- Full deployment history with logs stored in MongoDB
+```mermaid
+flowchart LR
+    UI[Web dashboard] --> API[Express in IIS]
+    REST[REST client] --> API
+    MCP[MCP client] --> API
+    API --> Mongo[(MongoDB)]
+    Worker[Windows service] <--> Mongo
+    Worker --> IIS[IIS and WAS]
+    Worker --> Windows[Windows counters and event logs]
+    Worker --> Tasks[Approved Task Scheduler tasks]
+    Worker --> Health[Local IIS health endpoint]
+```
 
 ## Requirements
 
-- Node.js 18+
-- MongoDB 6+
-- Windows Server with IIS and [iisnode](https://github.com/tjanczuk/iisnode) installed
-- The IIS application pool user must have administrator privileges (required for WebAdministration PowerShell module)
-- Git installed and available in PATH
+- 64-bit Node.js 22 or later, Git, and Windows PowerShell 5.1.
+- IIS 10 with IIS Management Scripts and Tools. The dashboard's included configuration uses iisnode and IIS URL Rewrite. Match the Node and iisnode bitness.
+- MongoDB 6 or later on a service that stays available when IIS restarts. Enable MongoDB authentication and use TLS when traffic crosses hosts.
+- An IIS application pool identity for the dashboard and a separate Windows service identity with the permissions required to change IIS, read event logs and write under the managed sites root.
+- An HTTPS binding for dashboard and API clients. Limit access to the server management network.
 
-## Quick Start
+## Set up the dashboard and worker
 
-```bash
-# 1. Install dependencies
-npm install
+1. Install dependencies with `npm ci --omit=dev`. Create the IIS dashboard site at the checkout and set its pool to **No Managed Code**. Use a standard IIS application pool identity with read access to the checkout and dashboard environment file. Put the checkout, worker configuration and approval directory outside the managed sites root. Grant write access to worker code and configuration only to trusted local administrators.
+2. Copy `.env.example` to `.env` for the dashboard. Configure `MONGODB_URI`, `JWT_SECRET` and `VAULT_KEY`. Use `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` separately for each key. Store a backup of the Vault key separately from MongoDB. Use the same Vault key in the dashboard and worker.
+3. Set `ADMIN_PASSWORD` for `npm run init-admin`. Remove the bootstrap password from the environment file after creating the account. On an upgrade, rotate any previous default password and replace the sample JWT secret.
+4. Create a dedicated worker environment file such as `C:\ProgramData\DeploymentTool\worker.env`. Set the MongoDB URI, Vault key and worker settings below. Create the managed sites root on a local drive. Give the service account write access, and give individual application pools read access to their own site directories. Put app-writable data outside the checkout directory and scope any additional ACLs to the specific pool.
+5. From an elevated Windows PowerShell console, start `npm run worker` once with `$env:DOTENV_CONFIG_PATH` pointing at the worker environment file. Keep it running long enough for **Server** in the dashboard to show a fresh sample and a healthy local probe. To install it as a Windows service, put the WinSW executable and [service configuration](scripts/windows/DeploymentTool.Worker.xml) in the checkout root as `DeploymentTool.Worker.exe` and `DeploymentTool.Worker.xml`. Adjust the executable, environment file and log paths. Run `DeploymentTool.Worker.exe install`, assign the dedicated worker identity in Windows Services and start the service. Treat the IIS management worker as a privileged service. Use one worker per database and IIS server.
+6. When the local health probe is working, set `ALLOW_IIS_RESTART=true` in the worker configuration if you want to expose the full restart action. The worker performs a graceful IIS restart and checks WAS, W3SVC and the dashboard's `/healthz`. Other IIS sites and the dashboard are temporarily unavailable during the restart. Job results are available after IIS returns.
 
-# 2. Configure environment
-cp .env.example .env
-# Edit .env and set MONGODB_URI and JWT_SECRET
+### Configuration
 
-# 3. Create the initial admin user
-npm run init-admin
+| Variable | Used by | Details |
+| --- | --- | --- |
+| `MONGODB_URI` | Both | Authenticated URI for the shared database. |
+| `VAULT_KEY` | Both | Same 64 hex characters. Required for Vault writes and bindings. |
+| `JWT_SECRET` | Dashboard | Random secret with at least 32 characters. |
+| `JWT_EXPIRES_IN` | Dashboard | Bearer token lifetime. Defaults to `8h`. |
+| `PUBLIC_ORIGIN` | Dashboard | Exact HTTPS origin allowed for browser-issued MCP requests with an `Origin` header. |
+| `IIS_SITES_ROOT` | Worker | Dedicated absolute local directory with no reparse points in its path. |
+| `IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS` | Worker | Comma-separated IIS names. Include the dashboard site and pool. |
+| `IIS_LEGACY_SITES` | Worker | Comma-separated names explicitly enrolled for management during an upgrade. |
+| `IIS_HEALTH_URL`, `IIS_HEALTH_HOST` | Worker | Loopback URL ending in `/healthz` and optional IIS Host header. E.g. `http://127.0.0.1:80/healthz` and `deploy.example.com`. Use an IIS binding that serves the health endpoint directly. For HTTPS, the worker validates the certificate. |
+| `ALLOW_IIS_RESTART` | Worker | Set to `true` to enable full IIS restart jobs. Defaults to disabled. |
+| `GIT_EXECUTABLE` | Both | Trusted Git executable. Prefer its absolute path on Windows. Defaults to `git`. |
+| `SCRIPT_APPROVAL_DIR`, `SCRIPT_RUN_AS` | Worker | Local approved script directory and dedicated local standard user, e.g. `SERVERNAME\DeploymentScripts`. Leave unset to disable script execution. |
 
-# 4. Start the server
-npm start
+## Sites and deployments
+
+Use **Sites → New Site** or the corresponding REST or MCP call. The worker creates a dedicated IIS pool and a site with one or more bindings. Use a unique hostname and a locally installed certificate from `LocalMachine\My` for each HTTPS binding. HTTPS uses SNI. The physical path defaults to a generated immediate child of the managed root. For an existing path, keep site files and Git metadata writable only by the worker and administrators.
+
+Choose **No Managed Code** for static sites and applications using installed ASP.NET Core, Node.js or PHP handlers. Choose the appropriate CLR for ASP.NET Framework. The server inventory shows IIS modules, handler mappings runtimes in existing pools and recognizable Windows database and SMTP services. Install or configure the relevant hosting bundle, runtime and handler on Windows first. Provide the application's own IIS configuration in its deployment or prepopulate the site directory. The worker does not install runtimes.
+
+Set a credential-free HTTPS repository URL, then queue a deployment for a branch, tag or commit. Git runs under the service identity, so provision private Git credentials for that account and for the dashboard identity if it needs to list refs. The worker checks out the specific commit in the registered directory, executes any locally approved pre/post tasks, and recycles the site's pool. Build and publish steps can be handled by an approved post-deploy task. Jobs run serially. Removing a site removes its dedicated pool and IIS site configuration and preserves physical files.
+
+For an upgrade, existing site records remain visible. To manage one, enroll its name in `IIS_LEGACY_SITES`, ensure its physical path is an immediate child of the worker root, and verify its IIS pool is dedicated to that site, uses `ApplicationPoolIdentity`, and matches the stored name and path. Bring legacy HTTPS binding definitions up to date with the installed thumbprints. If paths or pools need migration, update IIS and the existing records together during a maintenance window. Previous deployment history remains available, and only jobs queued by the new UI, REST API, or MCP run under the worker.
+
+## Vault
+
+An admin adds or rotates a database connection string, SMTP credential, or other service secret in **Vault**. The API seals values with AES-256-GCM before putting jobs in MongoDB. List responses expose names and types. In **Sites → Secrets**, attach an entry to a site-specific variable such as `DATABASE_URL`, `SMTP_PASSWORD` or `CONNECTIONSTRINGS__DEFAULT`. Applications read the value from the pool's process environment. Rotation reapplies existing bindings. If a rotation partially fails, the job names affected sites. Reapply it after resolving the reported problem.
+
+IIS needs the actual value at runtime, so protect `applicationHost.config`, IIS configuration history and their backups with the same care as other server secrets. Scope each database or service credential to the site and its required permissions.
+
+## Approved PowerShell
+
+Admins can submit PowerShell text through **Scripts**, `POST /api/scripts/run` or MCP `run_powershell`. The job returns the SHA-256 used to authorize the exact text, with UTF-8 BOM and CRLF normalized. A local Windows admin reviews the script and registers it from a trusted file:
+
+```powershell
+.\scripts\windows\approve-script.ps1 -ScriptPath C:\Review\SiteMaintenance.ps1 `
+  -ApprovalDirectory C:\ProgramData\DeploymentTool\ApprovedScripts `
+  -RunAs 'SERVERNAME\DeploymentScripts'
 ```
 
-Open `http://localhost:3000` and log in with the credentials from your `.env` file (default: `admin` / `Admin123!`).
+Create the account as a local standard user with **Log on as a batch job** and access only to files or services needed by the script. Grant it read access to the approval directory. Keep that directory and scheduled task definitions writable by local administrators only. Have the service owner review referenced programs, files and arguments as well as the PowerShell itself. The worker runs the verified task at limited privilege via Task Scheduler with a 45-second limit and no caller-provided arguments. A submission without a matching approved file and task fails. Use the returned job result for Task Scheduler status. For script-specific diagnostics, the approved script can write to a local log with a scoped ACL. Legacy batch scripts remain available as saved text. Convert them to approved PowerShell tasks for execution.
 
-For development with auto-restart:
+## Server monitoring
 
-```bash
-npm run dev
+**Server** shows sample freshness, IIS site and service state, management HTTP health, available disk and RAM, CPU utilization, and top processes by CPU, RAM and data I/O. Admins can also see recent critical, error and warning events from the Windows System and Application logs. The worker samples every 30 seconds. **Worker jobs** shows persisted results even after the dashboard or its application pool restarts. If the worker is interrupted mid-job, it marks the interrupted job failed on startup so you can inspect the actual IIS state before retrying.
+
+## REST API
+
+Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` is a public readiness endpoint for the dashboard and MongoDB. Queued requests return HTTP 202 and a record ID. Admins can read worker jobs through the management API. Operators can view sites and server health and queue Git deployments to registered sites.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET / POST | `/api/sites` | List registered sites / queue site creation (admin). |
+| GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (admin). |
+| GET | `/api/sites/:id/refs` | List Git branches and tags. |
+| PUT | `/api/sites/:id/secrets` | Admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
+| GET / POST | `/api/deployments` | Deployment history / queue `{ "siteId": "...", "gitRef": "main" }`. |
+| GET | `/api/deployments/:id`, `/api/deployments/:id/stream` | Result or SSE logs with a bearer header. |
+| GET / POST | `/api/management/vault` | Admin. List metadata / queue `{ "name": "orders-db", "kind": "database", "value": "..." }`. |
+| GET | `/api/management/server` | Read a server snapshot. |
+| POST | `/api/management/iis/restart` | Admin. Queue restart with `{ "confirm": true }`. |
+| GET | `/api/management/operations`, `/api/management/operations/:id` | Admin. Job history or individual status. |
+| GET / POST | `/api/scripts` | Admin. List and save script templates. |
+| GET / PUT / DELETE | `/api/scripts/:id` | Admin. Read, update or delete a template. |
+| POST | `/api/scripts/run` | Admin. Queue `{ "type": "powershell", "content": "..." }`. |
+| GET / POST | `/api/users` | Admin. List or create users. |
+| PUT / DELETE | `/api/users/:id` | Admin. Update or delete a user. |
+| GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password. |
+
+Example site creation body:
+
+```json
+{
+  "name": "Orders",
+  "runtime": "unmanaged",
+  "bindings": [{ "protocol": "http", "port": 80, "hostname": "orders.example.com" }],
+  "gitRepo": "https://github.com/example/orders.git",
+  "gitBranch": "main"
+}
 ```
 
-## Environment Variables
+## MCP
 
-| Variable | Default | Description |
-|---|---|---|
-| `PORT` | `3000` | HTTP port |
-| `MONGODB_URI` | `mongodb://localhost:27017/deployment-tool` | MongoDB connection string |
-| `JWT_SECRET` | — | Secret key for signing JWT tokens. **Change this.** |
-| `JWT_EXPIRES_IN` | `24h` | Token expiry duration |
-| `ADMIN_USERNAME` | `admin` | Username created by `init-admin` |
-| `ADMIN_PASSWORD` | `Admin123!` | Password created by `init-admin` |
+Connect a Streamable HTTP MCP client to `https://<dashboard-host>/mcp` using the same bearer header as the REST API. The transport uses stateless HTTP POST. Obtain and renew the JWT through the login endpoint. Tool discovery is role-aware.
 
-## Project Structure
+- **Read and deploy** — `list_sites`, `server_status`, `deploy_site`, `get_deployment`.
+- **Admin** — `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`.
 
-```
-├── server.js                        # Express entry point
-├── web.config                       # IIS / iisnode configuration
-├── scripts/
-│   └── init-admin.js                # Creates the initial admin user
-├── src/
-│   ├── models/
-│   │   ├── User.js                  # Users (username, password, role)
-│   │   ├── Site.js                  # IIS site configuration
-│   │   ├── Deployment.js            # Deployment history and logs
-│   │   └── Script.js                # Saved scripts
-│   ├── middleware/
-│   │   └── auth.js                  # JWT verification
-│   ├── services/
-│   │   ├── iis.service.js           # PowerShell WebAdministration wrapper
-│   │   ├── git.service.js           # Git clone / fetch / checkout
-│   │   └── script.service.js        # Script execution via child_process
-│   ├── controllers/                 # Business logic
-│   └── routes/                      # Express route definitions
-└── public/
-    ├── index.html                   # SPA shell
-    └── js/app.js                    # All frontend logic
-```
+Put new secret values into Vault through the UI or REST API. Give the MCP client the entry name to attach. For site setup with an MCP client, call `create_site`, read its result with `get_operation` to get the site ID, then call `bind_vault_secret` and `deploy_site` as needed.
 
-## API Reference
+## Development and verification
 
-All endpoints except `POST /api/auth/login` require a `Bearer` token in the `Authorization` header.
+Run the dashboard with `npm start`. The Windows worker starts with `npm run worker`. Run `npm test` for input and encryption regressions. Set `DT_TEST_MONGO_URI` to a test MongoDB instance with permission to create and drop a temporary database to include the REST, MCP and queue integration test. Verify the IIS and Task Scheduler operations on a Windows Server with the matching IIS modules before enabling production restart and script execution.
 
-### Auth
-
-| Method | Path | Description |
-|---|---|---|
-| POST | `/api/auth/login` | Log in, returns JWT token |
-| GET | `/api/auth/me` | Current user info |
-| PUT | `/api/auth/change-password` | Change own password |
-
-### Sites
-
-| Method | Path | Access | Description |
-|---|---|---|---|
-| GET | `/api/sites` | All | List all sites with live IIS state |
-| POST | `/api/sites` | Admin | Create site (also creates it in IIS) |
-| PUT | `/api/sites/:id` | Admin | Update site config |
-| DELETE | `/api/sites/:id` | Admin | Delete site from IIS and database |
-| GET | `/api/sites/:id/refs` | All | List available Git branches and tags |
-
-### Deployments
-
-| Method | Path | Description |
-|---|---|---|
-| GET | `/api/deployments` | List deployments (filter by `?siteId=`) |
-| POST | `/api/deployments` | Start a deployment |
-| GET | `/api/deployments/:id` | Get deployment details |
-| GET | `/api/deployments/:id/stream` | SSE stream of deployment logs |
-
-### Scripts
-
-| Method | Path | Description |
-|---|---|---|
-| GET | `/api/scripts` | List saved scripts |
-| POST | `/api/scripts` | Create a script |
-| PUT | `/api/scripts/:id` | Update a script |
-| DELETE | `/api/scripts/:id` | Delete a script |
-| POST | `/api/scripts/run` | Run a script, streams output as SSE |
-
-### Users (admin only)
-
-| Method | Path | Description |
-|---|---|---|
-| GET | `/api/users` | List all users |
-| POST | `/api/users` | Create a user |
-| PUT | `/api/users/:id` | Update role, status, or password |
-| DELETE | `/api/users/:id` | Delete a user |
-
-## Deployment Flow
-
-When a deployment is triggered:
-
-1. `git fetch --all --tags --prune` in the site's physical path (clones first if the directory is not already a repo)
-2. `git checkout <ref>` to the specified branch, tag, or commit
-3. Pre-deploy PowerShell script runs (if configured on the site)
-4. Post-deploy PowerShell script runs (if configured on the site)
-5. IIS application pool is restarted
-6. Deployment record is updated with status and resolved commit hash
-
-All output is streamed to the browser in real time via Server-Sent Events and persisted to MongoDB.
-
-## Hosting in IIS
-
-1. Install [iisnode](https://github.com/tjanczuk/iisnode/releases) on the server.
-2. Create a new IIS site pointing to this project directory.
-3. Set the application pool to **No Managed Code**.
-4. Ensure the application pool identity is a Windows account with:
-   - Administrator rights (for `Import-Module WebAdministration`)
-   - Read/write access to all site physical paths you intend to manage
-5. Copy `.env.example` to `.env` and fill in your values.
-6. Run `npm install` and `npm run init-admin` on the server.
-7. `web.config` is already in place and iisnode will route all requests through `server.js`.
-
-## Roles
-
-| Role | Capabilities |
-|---|---|
-| `admin` | Full access: manage sites, users, deployments, scripts |
-| `operator` | View sites, trigger deployments, run scripts. Cannot create/delete sites or manage users. |
+The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, applies a fixture secret, restarts IIS on the test runner and executes an approved task under a local standard account. Run it through GitHub Actions or with `powershell -File test/windows-smoke.ps1` on an isolated Windows Server.

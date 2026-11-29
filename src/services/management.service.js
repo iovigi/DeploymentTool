@@ -1,0 +1,117 @@
+const { z } = require('zod');
+const { createHash } = require('node:crypto');
+const Operation = require('../models/Operation');
+const ServerSnapshot = require('../models/ServerSnapshot');
+const Site = require('../models/Site');
+const VaultEntry = require('../models/VaultEntry');
+const { seal } = require('./vault.service');
+
+const id = z.string().regex(/^[a-f0-9]{24}$/i);
+const name = z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$/);
+const taskHash = z.string().regex(/^[a-f0-9]{64}$/);
+const secretName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
+const environment = z.string().regex(/^[A-Z_][A-Z0-9_]{0,63}$/)
+  .refine(value => !/^(?:PATH$|PATHEXT$|COMSPEC$|SYSTEMROOT$|WINDIR$|TEMP$|TMP$|IIS_|APP_POOL_|ASPNETCORE_|DOTNET_|COR_|CORECLR_|NODE_|GIT_|PSMODULEPATH$|MONGODB_URI$|JWT_SECRET$|VAULT_KEY$)/.test(value),
+    'Use an application-specific environment variable');
+const repo = z.string().max(500).refine(value => {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}, 'Use an HTTPS Git URL without credentials');
+const gitRef = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/)
+  .refine(value => !value.includes('..') && !value.includes('//') && !value.endsWith('/'), 'Invalid Git ref');
+
+const binding = z.object({
+  protocol: z.enum(['http', 'https']).default('http'),
+  port: z.number().int().min(1).max(65535),
+  hostname: z.string().trim().toLowerCase().max(253)
+    .refine(value => !value || value.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)), 'Invalid hostname'),
+  certificateThumbprint: z.string().regex(/^[a-fA-F0-9]{40}$/).optional(),
+}).superRefine((value, ctx) => {
+  if (value.protocol === 'https' && (!value.hostname || !value.certificateThumbprint)) {
+    ctx.addIssue({ code: 'custom', message: 'HTTPS requires a hostname and an installed certificate thumbprint' });
+  }
+});
+const settings = z.object({
+  physicalPath: z.string().trim().max(240).optional(),
+  runtime: z.enum(['unmanaged', 'net-v4', 'net-v2']).optional(),
+  bindings: z.array(binding).min(1).max(10).optional(),
+  gitRepo: repo.optional(),
+  gitBranch: gitRef.optional(),
+  preDeployScript: z.string().max(32000).optional(),
+  postDeployScript: z.string().max(32000).optional(),
+});
+const siteCreate = settings.extend({ name });
+const siteUpdate = settings.extend({ id });
+const siteId = z.object({ id });
+const secretBinding = siteId.extend({ environment, secret: secretName.nullable() });
+const scriptInput = z.object({ content: z.string().max(32000).refine(value => value.trim().length > 0) });
+const restartInput = z.object({ confirm: z.literal(true) });
+const secretInput = z.object({
+  name: secretName,
+  kind: z.enum(['database', 'smtp', 'service']),
+  value: z.string().min(1).max(10000).refine(value => !value.includes('\0')),
+});
+
+const schemas = {
+  'site.create': siteCreate,
+  'site.update': siteUpdate,
+  'site.delete': siteId,
+  'site.secret': secretBinding,
+  'iis.restart': restartInput,
+  'script.run': z.object({ hash: taskHash }),
+  'vault.set': secretInput.omit({ value: true }).extend({
+    encrypted: z.string().max(60000),
+  }),
+};
+
+function hashScript(content) {
+  return createHash('sha256').update(content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')).digest('hex');
+}
+
+async function enqueue(kind, input, user) {
+  let payload = input;
+  if (kind === 'script.run') payload = { hash: hashScript(scriptInput.parse(input).content) };
+  if (kind === 'vault.set') {
+    const { name, kind, value } = secretInput.parse(input);
+    payload = { name, kind, encrypted: seal(value, name, kind) };
+  }
+  const op = await Operation.create({ kind, payload: schemas[kind].parse(payload), requestedBy: user.username });
+  return { _id: op.id, kind, status: op.status, ...(kind === 'script.run' && { hash: payload.hash }) };
+}
+
+async function serverSnapshot(admin) {
+  const data = await ServerSnapshot.findById('local').lean();
+  if (!data) return { status: 'waiting', iis: null, events: [], errors: [] };
+  const { sampledAt, iis, metrics, events, technologies, sampleErrors } = data;
+  return {
+    status: Date.now() - +sampledAt > 130000 ? 'stale' : 'online',
+    sampledAt, iis, metrics, technologies, errors: sampleErrors, ...(admin && { events }),
+  };
+}
+
+async function listSites() {
+  const [sites, snapshot] = await Promise.all([Site.find().select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(), serverSnapshot(false)]);
+  const states = new Map((snapshot.status === 'online' ? snapshot.iis?.sites || [] : [])
+    .map(site => [site.name.toLowerCase(), site.state]));
+  return sites.map(site => ({ ...site, iisState: states.get(site.name.toLowerCase()) || 'Unknown' }));
+}
+
+function listOperations() {
+  return Operation.find().sort({ createdAt: -1 }).limit(100).lean();
+}
+
+function getOperation(operationId) {
+  return Operation.findById(id.parse(operationId)).lean();
+}
+
+function listVault() {
+  return VaultEntry.find().sort({ name: 1 }).lean();
+}
+
+module.exports = {
+  enqueue, schemas, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
+  hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault,
+};

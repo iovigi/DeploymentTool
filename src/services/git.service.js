@@ -1,63 +1,70 @@
-const simpleGit = require('simple-git');
-const fs = require('fs');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { repo, gitRef } = require('./management.service');
+const { localEnvironment } = require('../worker/windows');
 
-async function isGitRepo(dir) {
-  return fs.existsSync(`${dir}/.git`);
-}
+const exec = promisify(execFile);
 
-async function cloneOrFetch(repoUrl, dir, onLog) {
-  const git = simpleGit({ baseDir: dir.includes('/') || dir.includes('\\') ? undefined : undefined });
-
-  if (await isGitRepo(dir)) {
-    onLog('Repository exists, fetching all refs...');
-    const g = simpleGit(dir);
-    await g.fetch(['--all', '--tags', '--prune']);
-    onLog('Fetch complete.');
-    return g;
-  } else {
-    onLog(`Cloning ${repoUrl} into ${dir}...`);
-    fs.mkdirSync(dir, { recursive: true });
-    await simpleGit().clone(repoUrl, dir);
-    onLog('Clone complete.');
-    return simpleGit(dir);
-  }
-}
-
-async function checkout(repoDir, ref, onLog) {
-  const g = simpleGit(repoDir);
-  onLog(`Checking out ${ref}...`);
-  await g.checkout(ref);
-  const log = await g.log(['-1', '--format=%H %s']);
-  const commit = log.latest ? `${log.latest.hash.slice(0, 8)} ${log.latest.message}` : ref;
-  onLog(`HEAD is now at ${commit}`);
-  return log.latest ? log.latest.hash : ref;
-}
-
-async function getRemoteRefs(repoUrl) {
-  const g = simpleGit();
-  const result = await g.listRemote(['--heads', '--tags', repoUrl]);
-  const lines = result.trim().split('\n').filter(Boolean);
-  const refs = [];
-  for (const line of lines) {
-    const [hash, refPath] = line.split('\t');
-    if (!refPath) continue;
-    if (refPath.startsWith('refs/heads/')) {
-      refs.push({ type: 'branch', name: refPath.replace('refs/heads/', ''), hash });
-    } else if (refPath.startsWith('refs/tags/') && !refPath.endsWith('^{}')) {
-      refs.push({ type: 'tag', name: refPath.replace('refs/tags/', ''), hash });
-    }
-  }
-  return refs;
-}
-
-async function getCurrentCommit(repoDir) {
+async function git(args, cwd, action) {
   try {
-    const g = simpleGit(repoDir);
-    const log = await g.log(['-1']);
-    return log.latest ? log.latest.hash : null;
+    const { stdout } = await exec(process.env.GIT_EXECUTABLE || 'git', [
+      '-c', 'core.hooksPath=NUL', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+      '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false', ...args,
+    ], {
+      cwd, timeout: 90000, windowsHide: true, maxBuffer: 1024 * 1024,
+      env: { ...localEnvironment(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+    });
+    return stdout.trim();
   } catch {
-    return null;
+    throw new Error(`Git could not ${action}. Verify the repository, ref and local Git credentials.`);
   }
 }
 
-module.exports = { cloneOrFetch, checkout, getRemoteRefs, getCurrentCommit, isGitRepo };
+async function cloneOrFetch(url, dir, log) {
+  repo.parse(url);
+  const marker = await fs.lstat(path.join(dir, '.git')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (marker) {
+    if (!marker.isDirectory() || marker.isSymbolicLink()) throw new Error('Unexpected Git metadata directory');
+    const remote = await git(['remote', 'get-url', 'origin'], dir, 'read the origin URL');
+    if (remote !== url) throw new Error('The existing checkout belongs to another Git repository');
+    log('Fetching branches and tags');
+    await git(['fetch', '--prune', '--tags', 'origin'], dir, 'fetch');
+  } else {
+    log('Cloning repository');
+    await git(['clone', '--no-checkout', '--', url, dir], undefined, 'clone');
+  }
+}
+
+async function checkout(dir, ref, log) {
+  gitRef.parse(ref);
+  const candidates = ref.startsWith('refs/heads/') ? ['refs/remotes/origin/' + ref.slice(11)] :
+    ref.startsWith('refs/') ? [ref] : ['refs/remotes/origin/' + ref, 'refs/tags/' + ref, ref];
+  let commit;
+  for (const candidate of candidates) {
+    try {
+      commit = await git(['rev-parse', '--verify', '--end-of-options', candidate + '^{commit}'], dir, 'resolve the ref');
+      if (/^[a-f0-9]{40,64}$/.test(commit)) break;
+    } catch { commit = undefined; }
+  }
+  if (!commit || !/^[a-f0-9]{40,64}$/.test(commit)) throw new Error('Git ref was not found');
+  await git(['checkout', '--detach', commit], dir, 'check out the commit');
+  log(`Checked out ${commit}`);
+  return commit;
+}
+
+async function getRemoteRefs(url) {
+  repo.parse(url);
+  const result = await git(['ls-remote', '--heads', '--tags', '--refs', '--', url], undefined, 'list remote refs');
+  return result.split('\n').filter(Boolean).map(line => {
+    const [hash, ref] = line.trim().split('\t');
+    const type = ref.startsWith('refs/heads/') ? 'branch' : 'tag';
+    return { type, name: ref.replace(/^refs\/(heads|tags)\//, ''), hash };
+  });
+}
+
+module.exports = { cloneOrFetch, checkout, getRemoteRefs };

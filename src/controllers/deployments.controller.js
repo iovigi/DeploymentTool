@@ -1,172 +1,68 @@
-const { EventEmitter } = require('events');
 const Site = require('../models/Site');
 const Deployment = require('../models/Deployment');
-const gitService = require('../services/git.service');
-const scriptService = require('../services/script.service');
-const iisService = require('../services/iis.service');
-
-// In-memory emitter per deploymentId for SSE streaming
-const deploymentEmitters = new Map();
-
-function getEmitter(id) {
-  if (!deploymentEmitters.has(id)) {
-    const em = new EventEmitter();
-    em.setMaxListeners(20);
-    deploymentEmitters.set(id, em);
-    setTimeout(() => deploymentEmitters.delete(id), 10 * 60 * 1000);
-  }
-  return deploymentEmitters.get(id);
-}
+const validation = require('../services/management.service');
 
 async function list(req, res) {
   const filter = {};
-  if (req.query.siteId) filter.site = req.query.siteId;
-  const deployments = await Deployment.find(filter).sort({ createdAt: -1 }).limit(100);
-  res.json(deployments);
+  if (req.query.siteId) filter.site = validation.siteId.parse({ id: req.query.siteId }).id;
+  res.json(await Deployment.find(filter).sort({ createdAt: -1 }).limit(100));
 }
 
 async function getOne(req, res) {
-  const d = await Deployment.findById(req.params.id);
-  if (!d) return res.status(404).json({ error: 'Deployment not found' });
-  res.json(d);
+  const { id } = validation.siteId.parse(req.params);
+  const deployment = await Deployment.findById(id);
+  if (!deployment) return res.status(404).json({ error: 'Deployment not found' });
+  res.json(deployment);
 }
 
-async function create(req, res) {
-  const { siteId, gitRef } = req.body;
-  if (!siteId || !gitRef) return res.status(400).json({ error: 'siteId and gitRef required' });
-
+async function enqueueDeployment({ siteId, gitRef }, user) {
+  validation.siteId.parse({ id: siteId });
+  validation.gitRef.parse(gitRef);
   const site = await Site.findById(siteId);
-  if (!site) return res.status(404).json({ error: 'Site not found' });
-  if (!site.gitRepo) return res.status(400).json({ error: 'Site has no git repo configured' });
-
-  const deployment = await Deployment.create({
+  if (!site) throw Object.assign(new Error('Site not found'), { status: 404 });
+  if (!site.gitRepo) throw Object.assign(new Error('Site has no Git repository'), { status: 400 });
+  if (site.provisioning) throw Object.assign(new Error('Site provisioning is incomplete'), { status: 409 });
+  return Deployment.create({
     site: site._id,
     siteName: site.name,
     gitRef,
-    status: 'pending',
-    deployedBy: req.user._id,
-    deployedByUsername: req.user.username,
-    startedAt: new Date(),
+    workerQueued: true,
+    deployedBy: user._id,
+    deployedByUsername: user.username,
   });
+}
 
-  // Run deployment asynchronously
-  runDeployment(deployment, site).catch(() => {});
-
-  res.status(202).json(deployment);
+async function create(req, res) {
+  res.status(202).json(await enqueueDeployment(req.body, req.user));
 }
 
 async function stream(req, res) {
-  const deployment = await Deployment.findById(req.params.id);
+  const { id } = validation.siteId.parse(req.params);
+  let deployment = await Deployment.findById(id).lean();
   if (!deployment) return res.status(404).json({ error: 'Deployment not found' });
 
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
+  res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform' });
   res.flushHeaders();
-
-  // Send existing logs
-  for (const log of deployment.logs) {
-    res.write(`data: ${JSON.stringify({ log })}\n\n`);
-  }
-
-  if (deployment.status === 'success' || deployment.status === 'failed') {
-    res.write(`data: ${JSON.stringify({ status: deployment.status, done: true })}\n\n`);
-    return res.end();
-  }
-
-  const em = getEmitter(req.params.id);
-
-  const onLog = (log) => res.write(`data: ${JSON.stringify({ log })}\n\n`);
-  const onDone = ({ status }) => {
-    res.write(`data: ${JSON.stringify({ status, done: true })}\n\n`);
-    res.end();
-  };
-
-  em.on('log', onLog);
-  em.once('done', onDone);
-
-  req.on('close', () => {
-    em.off('log', onLog);
-    em.off('done', onDone);
-  });
-}
-
-async function runDeployment(deployment, site) {
-  const em = getEmitter(deployment._id.toString());
-
-  function log(msg) {
-    const line = `[${new Date().toISOString()}] ${msg}`;
-    deployment.logs.push(line);
-    em.emit('log', line);
-  }
-
-  async function saveStatus(status) {
-    deployment.status = status;
-    deployment.finishedAt = new Date();
-    await deployment.save();
-    em.emit('done', { status });
-  }
-
-  try {
-    deployment.status = 'running';
-    await deployment.save();
-
-    log(`Starting deployment of '${site.name}' @ ${deployment.gitRef}`);
-
-    // Pre-deploy script
-    if (site.preDeployScript) {
-      log('--- Running pre-deploy script ---');
-      await runScriptAndLog(site.preDeployScript, 'powershell', log);
-    }
-
-    // Git fetch + checkout
-    log('--- Git: fetching and checking out ---');
-    await gitService.cloneOrFetch(site.gitRepo, site.physicalPath, log);
-    const commit = await gitService.checkout(site.physicalPath, deployment.gitRef, log);
-    deployment.resolvedCommit = commit || '';
-
-    // Post-deploy script
-    if (site.postDeployScript) {
-      log('--- Running post-deploy script ---');
-      await runScriptAndLog(site.postDeployScript, 'powershell', log);
-    }
-
-    // Restart app pool
-    if (site.appPoolName) {
-      log(`--- Restarting app pool: ${site.appPoolName} ---`);
+  let offset = 0;
+  let timer;
+  res.on('close', () => clearTimeout(timer));
+  function send(data) { res.write(`data: ${JSON.stringify(data)}\n\n`); }
+  function update() {
+    if (res.destroyed) return;
+    for (const log of deployment.logs.slice(offset)) send({ log });
+    offset = deployment.logs.length;
+    const done = ['success', 'failed'].includes(deployment.status);
+    send({ status: deployment.status, done });
+    if (done) return res.end();
+    timer = setTimeout(async () => {
       try {
-        await iisService.restartAppPool(site.appPoolName);
-        log('App pool restarted.');
-      } catch (err) {
-        log(`Warning: could not restart app pool: ${err.message}`);
-      }
-    }
-
-    site.lastDeployedAt = new Date();
-    site.lastDeployedRef = deployment.gitRef;
-    await site.save();
-
-    log('--- Deployment successful ---');
-    await saveStatus('success');
-  } catch (err) {
-    log(`ERROR: ${err.message}`);
-    await saveStatus('failed');
+        deployment = await Deployment.findById(id).lean();
+        if (!deployment) return res.end();
+        update();
+      } catch { res.end(); }
+    }, 1500);
   }
+  update();
 }
 
-function runScriptAndLog(content, type, log) {
-  return new Promise((resolve, reject) => {
-    scriptService.runScript({
-      type,
-      content,
-      onData: (d) => d.split('\n').filter(Boolean).forEach((l) => log(l)),
-      onError: (d) => d.split('\n').filter(Boolean).forEach((l) => log(`[stderr] ${l}`)),
-      onClose: (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`Script exited with code ${code}`));
-      },
-    });
-  });
-}
-
-module.exports = { list, getOne, create, stream };
+module.exports = { list, getOne, create, stream, enqueueDeployment };

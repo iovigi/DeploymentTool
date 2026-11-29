@@ -2,3 +2,8 @@ node_modules/
 .env
 iisnode/
 *.log
+.env.*
+!.env.example
+worker.env
+DeploymentTool.Worker.exe
+DeploymentTool.Worker.*.log

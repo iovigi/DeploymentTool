@@ -1,0 +1,68 @@
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { z } = require('zod');
+const service = require('./management.service');
+const Deployment = require('../models/Deployment');
+const { enqueueDeployment } = require('../controllers/deployments.controller');
+
+function createMcpServer(user) {
+  const server = new McpServer({ name: 'DeploymentTool', version: '1.1.0' });
+  function tool(name, description, schema, handler, readOnly = false) {
+    server.registerTool(name, {
+      description, inputSchema: schema, annotations: { readOnlyHint: readOnly },
+    }, async args => ({
+      content: [{ type: 'text', text: JSON.stringify(await handler(args)) }],
+    }));
+  }
+
+  const admin = user.role === 'admin';
+  tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), service.listSites, true);
+  tool('server_status', 'Read IIS status, server resource usage and installed IIS technologies. Admins also see recent Windows events.',
+    z.object({}), () => service.serverSnapshot(admin), true);
+  tool('deploy_site', 'Queue deployment of a Git ref to a configured site',
+    z.object({ siteId: z.string(), gitRef: service.gitRef }), args => enqueueDeployment(args, user));
+
+  tool('get_deployment', 'Read the status and available logs of a deployment', service.siteId, async ({ id }) => {
+    const record = await Deployment.findById(id).lean();
+    if (!record) throw new Error('Deployment not found');
+    return record;
+  }, true);
+
+  if (admin) {
+    function queue(name, description, kind, schema) {
+      tool(name, description, schema, args => service.enqueue(kind, args, user));
+    }
+    queue('create_site', 'Queue IIS site creation with a dedicated app pool', 'site.create', service.siteCreate);
+    queue('update_site', 'Queue changes to IIS site settings', 'site.update', service.siteUpdate);
+    queue('delete_site', 'Queue removal of IIS site and its dedicated app pool. Keeps physical files.', 'site.delete', service.siteId);
+    queue('restart_iis', 'Schedule a full IIS restart. This interrupts sites hosted in IIS. Requires confirm=true.',
+      'iis.restart', service.restartInput);
+    queue('run_powershell', 'Queue exact script content for execution only if locally approved on Windows',
+      'script.run', service.scriptInput);
+    queue('bind_vault_secret', 'Bind a Vault entry to a site environment variable. Pass null to detach.',
+      'site.secret', service.secretBinding);
+    tool('list_vault', 'List Vault entry names and service types', z.object({}), service.listVault, true);
+    tool('list_operations', 'List recent worker jobs and results', z.object({}), service.listOperations, true);
+    tool('get_operation', 'Read a worker job and its result', service.siteId, async ({ id }) => {
+      const value = await service.getOperation(id);
+      if (!value) throw new Error('Operation not found');
+      return value;
+    }, true);
+  }
+  return server;
+}
+
+async function handleMcp(req, res) {
+  const configuredOrigin = process.env.PUBLIC_ORIGIN;
+  if (req.headers.origin && (!configuredOrigin || req.headers.origin !== configuredOrigin)) {
+    return res.status(403).json({ error: 'Origin forbidden' });
+  }
+  if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+  const server = createMcpServer(req.user);
+  const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
+  res.on('close', () => { server.close().catch(() => {}); });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+}
+
+module.exports = { handleMcp };

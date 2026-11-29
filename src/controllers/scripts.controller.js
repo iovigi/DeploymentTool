@@ -1,5 +1,5 @@
 const Script = require('../models/Script');
-const scriptService = require('../services/script.service');
+const { enqueue } = require('../services/management.service');
 
 async function list(req, res) {
   const scripts = await Script.find().sort({ name: 1 });
@@ -43,30 +43,10 @@ async function remove(req, res) {
 }
 
 async function run(req, res) {
-  const { content, type } = req.body;
-  if (!content) return res.status(400).json({ error: 'Content required' });
-
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.flushHeaders();
-
-  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
-
-  const proc = scriptService.runScript({
-    type: type || 'powershell',
-    content,
-    onData: (d) => d.split('\n').filter(Boolean).forEach((l) => send({ log: l })),
-    onError: (d) => d.split('\n').filter(Boolean).forEach((l) => send({ log: `[stderr] ${l}` })),
-    onClose: (code) => {
-      send({ done: true, exitCode: code });
-      res.end();
-    },
-  });
-
-  req.on('close', () => {
-    try { proc.kill(); } catch {}
-  });
+  if (req.body.type && req.body.type !== 'powershell') {
+    return res.status(400).json({ error: 'Worker execution requires an approved PowerShell script' });
+  }
+  res.status(202).json(await enqueue('script.run', req.body, req.user));
 }
 
 module.exports = { list, getOne, create, update, remove, run };
