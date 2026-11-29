@@ -1,139 +1,105 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Deployment Tool</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    :root { --sidebar-w: 220px; }
-    body { font-family: 'Inter', system-ui, sans-serif; }
-    #sidebar { width: var(--sidebar-w); }
-    #main { margin-left: var(--sidebar-w); }
-    .nav-link { @apply flex items-center gap-3 px-4 py-2.5 rounded-lg text-slate-300 hover:bg-slate-700 hover:text-white transition-colors cursor-pointer text-sm font-medium; }
-    .nav-link.active { @apply bg-indigo-600 text-white; }
-    .log-line { font-family: 'Consolas', 'Monaco', monospace; font-size: 12px; line-height: 1.5; }
-    .log-line.error { color: #f87171; }
-    .log-line.info  { color: #a3e635; }
-    .badge-success  { @apply bg-green-100 text-green-800 text-xs font-medium px-2 py-0.5 rounded-full; }
-    .badge-failed   { @apply bg-red-100 text-red-800 text-xs font-medium px-2 py-0.5 rounded-full; }
-    .badge-running  { @apply bg-blue-100 text-blue-800 text-xs font-medium px-2 py-0.5 rounded-full; }
-    .badge-pending  { @apply bg-yellow-100 text-yellow-800 text-xs font-medium px-2 py-0.5 rounded-full; }
-    .badge-unknown  { @apply bg-gray-100 text-gray-600 text-xs font-medium px-2 py-0.5 rounded-full; }
-    .spinning { animation: spin 1s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    #toast { transition: transform .3s, opacity .3s; }
-    #toast.hide { transform: translateY(16px); opacity: 0; pointer-events: none; }
-  </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>DeploymentTool</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script defer src="/js/network.js"></script>
+  <script defer src="/js/app.js"></script>
 </head>
-<body class="bg-slate-100 min-h-screen">
+<body>
+  <main id="login-view" class="login-layout hidden">
+    <section class="login-form-panel">
+      <div class="login-inner">
+        <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span> DeploymentTool</div>
+        <div class="login-intro">
+          <h1>Sign in</h1>
+          <p>Access your server management dashboard.</p>
+        </div>
+        <form id="login-form" class="login-form">
+          <label for="login-username">Username
+            <input id="login-username" name="username" type="text" autocomplete="username" maxlength="128" required>
+          </label>
+          <div class="login-password-field">
+            <label for="login-password">Password</label>
+            <span class="password-field">
+              <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+              <button id="toggle-password" type="button" aria-controls="login-password" aria-pressed="false">Show</button>
+            </span>
+          </div>
+          <p id="login-error" class="form-error hidden" role="alert"></p>
+          <button class="primary-button" type="submit">Sign In</button>
+        </form>
+      </div>
+    </section>
+    <aside class="login-visual" aria-hidden="true">
+      <div class="login-grid"></div>
+      <div class="login-orbit orbit-one"></div><div class="login-orbit orbit-two"></div>
+      <div class="login-rack">
+        <div class="rack-unit"><i></i><span></span><b></b></div>
+        <div class="rack-unit"><i></i><span></span><b></b></div>
+        <div class="rack-unit"><i></i><span></span><b></b></div>
+      </div>
+    </aside>
+  </main>
 
-<!-- LOGIN -->
-<div id="login-view" class="min-h-screen flex items-center justify-center bg-slate-900">
-  <div class="bg-slate-800 rounded-2xl shadow-2xl p-8 w-full max-w-sm">
-    <div class="text-center mb-8">
-      <div class="text-4xl mb-2">🚀</div>
-      <h1 class="text-2xl font-bold text-white">Deployment Tool</h1>
-      <p class="text-slate-400 text-sm mt-1">Sign in to continue</p>
-    </div>
-    <form id="login-form" class="space-y-4">
-      <div>
-        <label class="block text-sm text-slate-300 mb-1">Username</label>
-        <input id="login-username" type="text" autocomplete="username"
-          class="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm" />
+  <div id="app-view" class="hidden">
+    <button type="button" id="nav-scrim" class="nav-scrim hidden" aria-label="Close navigation"></button>
+    <aside id="sidebar" aria-label="Workspace">
+      <div class="rail-brand wordmark"><span class="brand-mark" aria-hidden="true"></span> DeploymentTool</div>
+      <nav class="rail-navigation" aria-label="Main navigation">
+        <div class="rail-group">
+          <span class="rail-label">Overview</span>
+          <button type="button" class="nav-link" data-page="dashboard"><span aria-hidden="true">▦</span> Dashboard</button>
+          <button type="button" class="nav-link" data-page="serverPage"><span aria-hidden="true">▤</span> Server</button>
+        </div>
+        <div class="rail-group">
+          <span class="rail-label">Delivery</span>
+          <button type="button" class="nav-link" data-page="sites"><span aria-hidden="true">◫</span> Sites</button>
+          <button type="button" class="nav-link" data-page="deployments"><span aria-hidden="true">↑</span> Deployments</button>
+          <button type="button" class="nav-link admin-only" data-page="operations"><span aria-hidden="true">↻</span> Worker jobs</button>
+        </div>
+        <div class="rail-group admin-only">
+          <span class="rail-label">Infrastructure</span>
+          <button type="button" class="nav-link" data-page="dnsPage"><span aria-hidden="true">◎</span> DNS</button>
+          <button type="button" class="nav-link" data-page="mailPage"><span aria-hidden="true">✉︎</span> Mail</button>
+          <button type="button" class="nav-link" data-page="hostsPage"><span aria-hidden="true">≡</span> Windows Hosts</button>
+        </div>
+        <div class="rail-group admin-only">
+          <span class="rail-label">Administration</span>
+          <button type="button" class="nav-link" data-page="vaultPage"><span aria-hidden="true">◇</span> Vault</button>
+          <button type="button" class="nav-link" data-page="scripts"><span aria-hidden="true">›_</span> Scripts</button>
+          <button type="button" class="nav-link" data-page="users"><span aria-hidden="true">◉</span> Users</button>
+        </div>
+      </nav>
+      <div class="rail-account">
+        <div class="account-avatar" id="sidebar-initial" aria-hidden="true"></div>
+        <div class="account-identity"><div id="sidebar-user"></div><div id="sidebar-role"></div></div>
+        <div class="account-actions">
+          <button type="button" id="account-btn">Change password</button>
+          <button type="button" id="logout-btn">Sign out</button>
+        </div>
       </div>
-      <div>
-        <label class="block text-sm text-slate-300 mb-1">Password</label>
-        <input id="login-password" type="password" autocomplete="current-password"
-          class="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm" />
-      </div>
-      <div id="login-error" class="text-red-400 text-sm hidden"></div>
-      <button type="submit"
-        class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">
-        Sign In
-      </button>
-    </form>
+    </aside>
+    <main id="main">
+      <header class="page-header">
+        <button type="button" id="menu-toggle" class="menu-toggle" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <h1 id="page-title" tabindex="-1"></h1>
+        <div id="page-action"></div>
+      </header>
+      <div id="page-content"></div>
+    </main>
   </div>
-</div>
 
-<!-- APP SHELL -->
-<div id="app-view" class="hidden">
-
-  <!-- Sidebar -->
-  <aside id="sidebar" class="fixed top-0 left-0 h-screen bg-slate-900 flex flex-col z-20">
-    <div class="px-5 py-5 border-b border-slate-700">
-      <div class="flex items-center gap-2">
-        <span class="text-2xl">🚀</span>
-        <span class="text-white font-bold text-lg">Deploy Tool</span>
-      </div>
+  <dialog id="modal-overlay" class="modal-dialog" aria-label="DeploymentTool dialog">
+    <div id="modal-box">
+      <button type="button" id="modal-dismiss" aria-label="Close dialog">×</button>
+      <div id="modal-content"></div>
     </div>
-    <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-      <div class="nav-link" data-page="dashboard">
-        <span>📊</span> Dashboard
-      </div>
-      <div class="nav-link" data-page="sites">
-        <span>🌐</span> Sites
-      </div>
-      <div class="nav-link" data-page="deployments">
-        <span>📦</span> Deployments
-      </div>
-      <div class="nav-link" data-page="serverPage">
-        <span>▤</span> Server
-      </div>
-      <div class="nav-link admin-only" data-page="dnsPage">
-        <span>🌐</span> DNS
-      </div>
-      <div class="nav-link admin-only" data-page="mailPage">
-        <span>✉</span> Mail
-      </div>
-      <div class="nav-link admin-only" data-page="hostsPage">
-        <span>≡</span> Windows Hosts
-      </div>
-      <div class="nav-link admin-only" data-page="operations">
-        <span>↻</span> Worker jobs
-      </div>
-      <div class="nav-link admin-only" data-page="vaultPage">
-        <span>🔑</span> Vault
-      </div>
-      <div class="nav-link admin-only" data-page="scripts">
-        <span>⚡</span> Scripts
-      </div>
-      <div class="nav-link admin-only" data-page="users">
-        <span>👥</span> Users
-      </div>
-    </nav>
-    <div class="px-4 py-4 border-t border-slate-700">
-      <div class="text-slate-400 text-xs mb-2" id="sidebar-user"></div>
-      <button id="logout-btn"
-        class="w-full text-left text-slate-400 hover:text-red-400 text-sm transition-colors">
-        ← Sign out
-      </button>
-    </div>
-  </aside>
+  </dialog>
 
-  <!-- Main content -->
-  <div id="main" class="min-h-screen">
-    <header class="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between">
-      <h1 id="page-title" class="text-xl font-bold text-slate-800"></h1>
-      <div id="page-action"></div>
-    </header>
-    <div id="page-content" class="p-6"></div>
-  </div>
-</div>
-
-<!-- MODAL -->
-<div id="modal-overlay" class="fixed inset-0 bg-black/50 z-40 hidden flex items-center justify-center p-4">
-  <div id="modal-box" class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-    <div id="modal-content"></div>
-  </div>
-</div>
-
-<!-- TOAST -->
-<div id="toast" class="fixed bottom-6 right-6 z-50 hide">
-  <div id="toast-inner" class="px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white flex items-center gap-2"></div>
-</div>
-
-<script src="/js/network.js"></script>
-<script src="/js/app.js"></script>
+  <div id="toast" class="hide" role="status"><div id="toast-inner"></div></div>
 </body>
 </html>

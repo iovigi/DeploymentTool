@@ -4,17 +4,19 @@ const bcrypt = require('bcryptjs');
 const userSchema = new mongoose.Schema(
   {
     username: { type: String, required: true, unique: true, trim: true },
-    password: { type: String, required: true },
+    password: { type: String, required: true, select: false },
+    authVersion: { type: Number, default: 0, select: false },
     role: { type: String, enum: ['admin', 'operator'], default: 'operator' },
     active: { type: Boolean, default: true },
   },
-  { timestamps: true }
+  { timestamps: true, optimisticConcurrency: true }
 );
 
-userSchema.pre('save', async function (next) {
-  if (!this.isModified('password')) return next();
-  this.password = await bcrypt.hash(this.password, 12);
-  next();
+userSchema.pre('save', async function () {
+  if (!this.isNew && this.isModified(['password', 'role', 'active'])) {
+    this.authVersion = (this.authVersion || 0) + 1;
+  }
+  if (this.isModified('password')) this.password = await bcrypt.hash(this.password, 12);
 });
 
 userSchema.methods.comparePassword = function (candidate) {
@@ -24,6 +26,7 @@ userSchema.methods.comparePassword = function (candidate) {
 userSchema.methods.toSafeObject = function () {
   const obj = this.toObject();
   delete obj.password;
+  delete obj.authVersion;
   return obj;
 };
 

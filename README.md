@@ -44,7 +44,9 @@ flowchart LR
 | `JWT_SECRET` | Dashboard | Random secret with at least 32 characters. |
 | `JWT_EXPIRES_IN` | Dashboard | Bearer token lifetime. Defaults to `8h`. |
 | `GITHUB_WEBHOOK_SECRET` | Dashboard | Shared secret used to verify GitHub Actions webhooks. Leave unset to disable the endpoint. |
-| `PUBLIC_ORIGIN` | Dashboard | Exact HTTPS origin allowed for browser-issued MCP requests with an `Origin` header. |
+| `PUBLIC_ORIGIN` | Dashboard | Canonical HTTPS origin without a trailing slash. Used by browser sign-in and cross-site request protection. When blank, dashboard requests use the HTTPS request host. Browser-origin MCP requests require an explicit value. |
+| `AUTH_ALLOW_INSECURE_LOOPBACK` | Dashboard | Local non-production development only. Set to `true` and visit `http://127.0.0.1:3000`. Numeric-port listeners bind to loopback in this mode. |
+| `AUTH_TRUST_PROXY` | Dashboard | Optional IP address or comma-separated CIDRs for a trusted TCP reverse proxy that overwrites forwarded client addresses. Leave unset for direct connections and standard iisnode named-pipe hosting. |
 | `IIS_SITES_ROOT` | Worker | Dedicated absolute local directory with no reparse points in its path. |
 | `IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS` | Worker | Comma-separated IIS names. Include the dashboard site and pool. |
 | `IIS_LEGACY_SITES` | Worker | Comma-separated names explicitly enrolled for management during an upgrade. |
@@ -56,6 +58,18 @@ flowchart LR
 | `HMAILSERVER_ADMIN_PASSWORD` | Worker | Local hMailServer administrator password. Keep it in the protected worker environment file. |
 | `HMAILSERVER_COM_BITS` | Worker | Windows PowerShell bitness for hMailServer COM. Defaults to `64`. Set to `32` for a 32-bit installation. |
 | `ALLOW_HOSTS_MANAGEMENT` | Worker | Set to `true` to enable Windows hosts file reads and edits through the worker. |
+
+## Dashboard and authentication
+
+The responsive dashboard shows IIS readiness and worker freshness, recent deployments, CPU and available RAM. The navigation groups delivery, infrastructure and administration. Keyboard users can open dialogs and dismiss them with Escape.
+
+Browser sign-in creates an eight-hour server-side session, stored as a digest in MongoDB. The browser receives an `HttpOnly`, `Secure`, `SameSite=Strict` cookie on the dashboard host. Browser sign-out revokes that session. A same-origin header and origin check protect browser writes. Styles and scripts are served from the application, and the Content Security Policy restricts scripts and styles to its own origin and prevents framing.
+
+Set `PUBLIC_ORIGIN` to the exact external HTTPS origin if IIS or a gateway changes the request host. Serve dashboard and API credentials over HTTPS at IIS or at the trusted gateway. The worker may still probe `/healthz` through a loopback binding. For a local Node.js process, opt in to development HTTP with `AUTH_ALLOW_INSECURE_LOOPBACK=true`.
+
+The login endpoints share MongoDB rate limits across dashboard processes. Each 15-minute window permits 5 attempts per username and client address, 20 per username across addresses, and 60 per client address. With iisnode named pipes, requests without a client address share the address bucket. Rate-limited responses include `Retry-After`. New and reset passwords require at least 14 characters and accept at most 72 UTF-8 bytes. Use **Change password** below the account menu to update your password.
+
+REST and MCP clients get a Bearer token from `POST /api/auth/login`. Password changes, role changes and account activation changes invalidate existing browser sessions and API tokens for that user. On upgrade, sign in again in the browser and obtain fresh API tokens, as older tokens predate versioning. If an older account used a password over the byte limit, reset it through **Users** or the local `npm run init-admin` bootstrap for an administrator.
 
 ## Sites and deployments
 
@@ -157,7 +171,9 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | POST / PUT | `/api/network/hosts/read`, `/api/network/hosts` | Admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
 | GET / POST | `/api/users` | Admin. List or create users. |
 | PUT / DELETE | `/api/users/:id` | Admin. Update or delete a user. |
-| GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password. |
+| POST | `/api/auth/login` | Exchange credentials for a Bearer token for REST and MCP. |
+| POST / DELETE | `/api/auth/session` | Create or revoke the dashboard cookie session. Requires the browser origin and `X-DeploymentTool-Request: 1`. |
+| GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password and revoke existing sessions and tokens. |
 
 Example site creation body:
 
@@ -184,7 +200,7 @@ Put new secret values into Vault through the UI or REST API. Give the MCP client
 
 ## Development and verification
 
-Run the dashboard with `npm start`. The Windows worker starts with `npm run worker`. Run `npm test` for input and encryption regressions. Set `DT_TEST_MONGO_URI` to a test MongoDB instance with permission to create and drop a temporary database to include the REST, MCP and queue integration test. Verify the IIS and Task Scheduler operations on a Windows Server with the matching IIS modules before enabling production restart and script execution.
+Run the dashboard with `npm start`. The Windows worker starts with `npm run worker`. The checked-in `public/css/app.css` is served directly, so production installs only need `npm ci --omit=dev`. After changing templates, classes or `styles/app.css`, run `npm ci` and `npm run build:css`, then commit the regenerated stylesheet. Run `npm test` for input and encryption regressions. Set `DT_TEST_MONGO_URI` to a test MongoDB instance with permission to create and drop temporary databases to include browser-session security, API, MCP and queue integration tests. Verify the IIS and Task Scheduler operations on a Windows Server with the matching IIS modules before enabling production restart and script execution.
 
 The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, applies a fixture secret, restarts IIS on the test runner and executes an approved task under a local standard account. Run it through GitHub Actions or with `powershell -File test/windows-smoke.ps1` on an isolated Windows Server.
 

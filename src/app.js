@@ -7,7 +7,13 @@ const { handleMcp } = require('./services/mcp.service');
 const app = express();
 app.disable('x-powered-by');
 app.use((req, res, next) => {
-  res.set('X-Content-Type-Options', 'nosniff');
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  });
+  if (process.env.NODE_ENV === 'production') res.set('Strict-Transport-Security', 'max-age=31536000');
   if (req.path.startsWith('/api/') || req.path === '/mcp') res.set('Cache-Control', 'no-store');
   next();
 });
@@ -43,6 +49,8 @@ app.use((err, req, res, next) => {
   if (err.name === 'ValidationError' || err.name === 'CastError') {
     return res.status(400).json({ error: 'Invalid request data' });
   }
+  if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
+  if (err.name === 'VersionError') return res.status(409).json({ error: 'Account changed. Reload and try again.' });
   if (err.code === 11000) return res.status(409).json({ error: 'Record already exists' });
   if (err.providerError) return res.status(err.status).json({ error: err.message });
   if (err.status >= 400 && err.status < 500) return res.status(err.status).json({

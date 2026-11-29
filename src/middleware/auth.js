@@ -1,27 +1,20 @@
-const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const auth = require('../services/auth.service');
 
 async function authenticate(req, res, next) {
-  const header = req.headers.authorization;
-  let token = null;
-  if (header && header.startsWith('Bearer ')) {
-    token = header.slice(7);
+  const header = req.get('Authorization');
+  const browser = !header && req.baseUrl.startsWith('/api/');
+  const identity = browser ? await auth.browserIdentity(auth.readBrowserToken(req)) :
+    header?.startsWith('Bearer ') ? auth.bearerIdentity(header.slice(7)) : null;
+  if (!identity) return res.set('X-DeploymentTool-Auth', 'required').status(401).json({ error: 'Sign in to continue' });
+  const user = await User.findById(identity.id).select('+authVersion');
+  if (!user?.active || user.authVersion !== identity.version) {
+    return res.set('X-DeploymentTool-Auth', 'required').status(401).json({ error: 'Session expired. Sign in again.' });
   }
-
-  if (!token) {
-    return res.status(401).json({ error: 'No token provided' });
-  }
-  try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-    const user = await User.findById(payload.id).select('-password');
-    if (!user || !user.active) {
-      return res.status(401).json({ error: 'User not found or inactive' });
-    }
-    req.user = user;
-    next();
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired token' });
-  }
+  if (browser && auth.mutationMethods.has(req.method)) auth.assertBrowserRequest(req);
+  req.authType = browser ? 'browser' : 'bearer';
+  req.user = user;
+  next();
 }
 
 function requireAdmin(req, res, next) {

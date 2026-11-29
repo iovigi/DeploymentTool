@@ -7,14 +7,23 @@ async function start() {
       process.env.JWT_SECRET === 'change-this-to-a-long-random-secret') {
     throw new Error('Configure a random JWT_SECRET of at least 32 characters');
   }
+  if (process.env.AUTH_TRUST_PROXY) app.set('trust proxy', process.env.AUTH_TRUST_PROXY);
   await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/deployment-tool');
   await Promise.all([
     require('./src/models/Deployment').createIndexes(),
     require('./src/models/GitHubRun').createIndexes(),
     require('./src/models/Site').createIndexes(),
+    require('./src/models/AuthSession').createIndexes(),
+    require('./src/models/AuthAttempt').createIndexes(),
   ]);
   const endpoint = process.env.PORT || '3000';
-  app.listen(/^\d+$/.test(endpoint) ? Number(endpoint) : endpoint, () => console.log('DeploymentTool listening'));
+  const listening = () => console.log('DeploymentTool listening');
+  if (/^\d+$/.test(endpoint)) {
+    const local = process.env.AUTH_ALLOW_INSECURE_LOOPBACK === 'true' && process.env.NODE_ENV !== 'production';
+    app.listen(Number(endpoint), local ? '127.0.0.1' : undefined, listening);
+  } else {
+    app.listen(endpoint, listening);
+  }
 }
 
 start().catch(err => {

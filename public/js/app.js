@@ -1,21 +1,21 @@
-/* ===== STATE ===== */
-const state = {
-  token: localStorage.getItem('dt_token') || null,
-  user: JSON.parse(localStorage.getItem('dt_user') || 'null'),
-  page: 'dashboard',
-};
+const state = { user: null, page: 'dashboard' };
 
-/* ===== API ===== */
 async function api(method, path, body) {
   const opts = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-DeploymentTool-Request': '1' },
   };
-  if (state.token) opts.headers['Authorization'] = `Bearer ${state.token}`;
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(`/api${path}`, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const message = data.error || `HTTP ${res.status}`;
+    if (res.headers.get('X-DeploymentTool-Auth') === 'required' && state.user) {
+      showLogin('Your session expired. Sign in again.');
+    }
+    throw Object.assign(new Error(message), { status: res.status });
+  }
   return data;
 }
 
@@ -32,82 +32,155 @@ function toast(msg, type = 'success') {
   toastTimer = setTimeout(() => el.classList.add('hide'), 3500);
 }
 
-/* ===== MODAL ===== */
-function openModal(html) {
-  document.getElementById('modal-content').innerHTML = html;
-  document.getElementById('modal-overlay').classList.remove('hidden');
-}
-function closeModal() {
-  document.getElementById('modal-overlay').classList.add('hidden');
-  document.getElementById('modal-content').innerHTML = '';
-}
-document.getElementById('modal-overlay').addEventListener('click', (e) => {
-  if (e.target === e.currentTarget) closeModal();
-});
+const dialog = document.getElementById('modal-overlay');
+const modalContent = document.getElementById('modal-content');
 
-/* ===== AUTH ===== */
-document.getElementById('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const username = document.getElementById('login-username').value.trim();
-  const password = document.getElementById('login-password').value;
-  const errEl = document.getElementById('login-error');
-  errEl.classList.add('hidden');
+function openModal(html) {
+  modalContent.innerHTML = html;
+  if (!dialog.open) dialog.showModal();
+  const title = modalContent.querySelector('h2, h3');
+  dialog.setAttribute('aria-label', title?.textContent.trim() || 'DeploymentTool dialog');
+  const firstInput = modalContent.querySelector('input:not([type=hidden]):not([disabled]), textarea, select');
+  if (firstInput) firstInput.focus();
+}
+
+function closeModal() {
+  if (dialog.open) dialog.close();
+  modalContent.replaceChildren();
+}
+
+document.getElementById('modal-dismiss').addEventListener('click', closeModal);
+dialog.addEventListener('click', event => { if (event.target === dialog) closeModal(); });
+dialog.addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
+
+const loginForm = document.getElementById('login-form');
+const loginPassword = document.getElementById('login-password');
+const passwordToggle = document.getElementById('toggle-password');
+const loginError = document.getElementById('login-error');
+
+function showPassword(visible) {
+  loginPassword.type = visible ? 'text' : 'password';
+  passwordToggle.textContent = visible ? 'Hide' : 'Show';
+  passwordToggle.setAttribute('aria-pressed', String(visible));
+}
+passwordToggle.addEventListener('click', () => showPassword(loginPassword.type === 'password'));
+
+loginForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = loginForm.querySelector('[type=submit]');
+  button.disabled = true;
+  loginError.classList.add('hidden');
   try {
-    const data = await api('POST', '/auth/login', { username, password });
-    state.token = data.token;
-    state.user = data.user;
-    localStorage.setItem('dt_token', data.token);
-    localStorage.setItem('dt_user', JSON.stringify(data.user));
+    const { user } = await api('POST', '/auth/session', {
+      username: document.getElementById('login-username').value.trim(),
+      password: loginPassword.value,
+    });
+    loginPassword.value = '';
+    showPassword(false);
+    state.user = user;
     showApp();
   } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
+    loginError.textContent = err.message;
+    loginError.classList.remove('hidden');
+  } finally { button.disabled = false; }
 });
 
 function showApp() {
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('app-view').classList.remove('hidden');
-  document.getElementById('sidebar-user').textContent = `${state.user.username} (${state.user.role})`;
+  document.getElementById('sidebar-user').textContent = state.user.username;
+  document.getElementById('sidebar-role').textContent = state.user.role;
+  document.getElementById('sidebar-initial').textContent = [...state.user.username][0]?.toUpperCase() || '?';
   document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.user.role !== 'admin'));
-  if (state.user.role !== 'admin' && ['scripts', 'vaultPage', 'operations', 'users', 'dnsPage', 'mailPage', 'hostsPage'].includes(state.page)) state.page = 'dashboard';
-  navigate(state.page);
+  navigate('dashboard');
 }
 
-function showLogin() {
-  document.getElementById('app-view').classList.add('hidden');
-  document.getElementById('login-view').classList.remove('hidden');
-}
-
-document.getElementById('logout-btn').addEventListener('click', () => {
-  state.token = null;
+function showLogin(message = '') {
   state.user = null;
-  localStorage.removeItem('dt_token');
-  localStorage.removeItem('dt_user');
-  showLogin();
+  closeModal();
+  toggleNavigation(false);
+  document.getElementById('app-view').classList.add('hidden');
+  document.getElementById('page-content').replaceChildren();
+  document.getElementById('page-action').replaceChildren();
+  document.getElementById('login-view').classList.remove('hidden');
+  loginError.textContent = message;
+  loginError.classList.toggle('hidden', !message);
+  loginPassword.value = '';
+  showPassword(false);
+  document.getElementById('login-username').focus();
+}
+
+document.getElementById('logout-btn').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await api('DELETE', '/auth/session');
+    loginForm.reset();
+    showLogin();
+  } catch (err) { toast(err.message, 'error'); }
+  finally { button.disabled = false; }
 });
 
-/* ===== ROUTER ===== */
-document.querySelectorAll('.nav-link[data-page]').forEach((el) => {
+document.getElementById('account-btn').addEventListener('click', () => {
+  toggleNavigation(false);
+  networkForm('Change your password', `
+    ${field('Current password', 'currentPassword', '', 'type="password" autocomplete="current-password" required')}
+    ${field('New password', 'newPassword', '', 'type="password" autocomplete="new-password" minlength="14" required')}
+    ${field('Confirm new password', 'confirmPassword', '', 'type="password" autocomplete="new-password" minlength="14" required')}
+    <p class="text-sm text-slate-500">Use at least 14 characters. Saving signs you out on every device.</p>`,
+  'Change password', async ({ currentPassword, newPassword, confirmPassword }) => {
+    if (newPassword !== confirmPassword) throw new Error('The passwords do not match');
+    const username = state.user.username;
+    await api('PUT', '/auth/change-password', { currentPassword, newPassword });
+    showLogin('Password changed. Sign in with your new password.');
+    document.getElementById('login-username').value = username;
+    loginPassword.focus();
+  });
+});
+
+const menuToggle = document.getElementById('menu-toggle');
+const navScrim = document.getElementById('nav-scrim');
+
+function toggleNavigation(open) {
+  document.getElementById('sidebar').classList.toggle('rail-open', open);
+  navScrim.classList.toggle('hidden', !open);
+  menuToggle.setAttribute('aria-expanded', String(open));
+}
+menuToggle.addEventListener('click', () => toggleNavigation(menuToggle.getAttribute('aria-expanded') !== 'true'));
+navScrim.addEventListener('click', () => { toggleNavigation(false); menuToggle.focus(); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !dialog.open && menuToggle.getAttribute('aria-expanded') === 'true') {
+    toggleNavigation(false);
+    menuToggle.focus();
+  }
+});
+
+document.querySelectorAll('.nav-link[data-page]').forEach(el => {
   el.addEventListener('click', () => navigate(el.dataset.page));
 });
 
 function navigate(page) {
+  toggleNavigation(false);
   state.page = page;
-  document.querySelectorAll('.nav-link').forEach((el) => {
-    el.classList.toggle('active', el.dataset.page === page);
+  document.querySelectorAll('.nav-link').forEach(el => {
+    const selected = el.dataset.page === page;
+    el.classList.toggle('active', selected);
+    if (selected) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
   });
   const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users' };
-  document.getElementById('page-title').textContent = titles[page] || page;
-  document.getElementById('page-action').innerHTML = '';
+  const title = document.getElementById('page-title');
+  title.textContent = titles[page] || page;
+  title.focus({ preventScroll: true });
+  document.getElementById('page-action').replaceChildren();
   const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage };
-  if (pages[page]) pages[page]();
+  pages[page]?.();
 }
 
 /* ===== HELPERS ===== */
 function badge(status) {
   const label = ['pending', 'running', 'success', 'failed'].includes(status) ? status : 'unknown';
-  return `<span class="badge-${label}">${label}</span>`;
+  return `<span class="badge-${label}">${label[0].toUpperCase() + label.slice(1)}</span>`;
 }
 function fmtDate(d) {
   if (!d) return '—';
@@ -121,47 +194,70 @@ function escHtml(s) {
 /* ===== DASHBOARD ===== */
 async function dashboard() {
   const content = document.getElementById('page-content');
-  content.innerHTML = `<div class="text-slate-400">Loading...</div>`;
-  try {
-    const [sites, deps] = await Promise.all([api('GET', '/sites'), api('GET', '/deployments')]);
-    const successCount = deps.filter((d) => d.status === 'success').length;
-    const rate = deps.length ? Math.round((successCount / deps.length) * 100) : 0;
-    const recentDeps = deps.slice(0, 10);
+  const view = document.createElement('section');
+  view.textContent = 'Loading dashboard…';
+  content.replaceChildren(view);
 
-    content.innerHTML = `
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
-        ${statCard('🌐', 'Total Sites', sites.length, 'indigo')}
-        ${statCard('📦', 'Total Deployments', deps.length, 'violet')}
-        ${statCard('✅', 'Success Rate', `${rate}%`, 'green')}
+  try {
+    const [sites, deployments, server] = await Promise.all([
+      api('GET', '/sites'), api('GET', '/deployments'), api('GET', '/management/server'),
+    ]);
+    if (!view.isConnected) return;
+    const online = sites.filter(site => site.iisState === 'Started').length;
+    const active = deployments.filter(item => item.status === 'running' || item.status === 'pending').length;
+    const finished = deployments.filter(item => item.status === 'success' || item.status === 'failed');
+    const successRate = finished.length ? Math.round(finished.filter(item => item.status === 'success').length * 100 / finished.length) + '%' : '—';
+    const worker = { online: 'Worker online', stale: 'Worker sample stale', waiting: 'Waiting for worker' }[server.status] || 'Worker unavailable';
+    const cpu = Number.isFinite(server.metrics?.cpuPercent) ? server.metrics.cpuPercent + '%' : '—';
+    const ram = Number.isFinite(server.metrics?.freeMemoryBytes) ? formatSize(server.metrics.freeMemoryBytes) + ' free' : 'No memory sample';
+    const health = server.iis?.health;
+    const headline = health?.ok ? 'IIS dashboard responding' : health ? 'IIS health check needs attention' : 'IIS health check pending';
+    const colors = ['bg-indigo-50 text-indigo-700', 'bg-violet-50 text-violet-700', 'bg-emerald-50 text-emerald-700', 'bg-sky-50 text-sky-700'];
+
+    view.innerHTML = `
+      <div class="overview-banner">
+        <div>
+          <h2>Infrastructure overview</h2>
+          <p>${headline}${server.sampledAt ? ' · Sampled ' + escHtml(fmtDate(server.sampledAt)) : ''}</p>
+        </div>
+        <button type="button" class="worker-chip" data-online="${server.status === 'online'}" data-action="serverPage">${worker}</button>
       </div>
-      <div class="bg-white rounded-2xl shadow-sm border border-slate-200">
-        <div class="px-6 py-4 border-b border-slate-100 font-semibold text-slate-700">Recent Deployments</div>
+      <div class="grid grid-cols-2 xl:grid-cols-4 gap-3 mb-5">
+        ${[
+          ['Sites', sites.length, online + ' running in IIS', '◫'],
+          ['Deployments', deployments.length, active + ' pending or running', '↑'],
+          ['Success rate', successRate, finished.length + ' finished deployments', '✓'],
+          ['Server CPU', cpu, ram, '▤'],
+        ].map(([label, value, note, icon], index) => `<article class="overview-stat">
+          <span class="stat-label">${label}</span>
+          <span class="stat-icon ${colors[index]}" aria-hidden="true">${icon}</span>
+          <strong class="stat-value">${value}</strong>
+          <span class="stat-note">${note}</span>
+        </article>`).join('')}
+      </div>
+      <section class="bg-white rounded-2xl shadow-sm border border-slate-200">
+        <div class="panel-heading">
+          <h2>Recent deployments</h2>
+          <button type="button" class="text-action" data-action="deploymentsPage">All deployments →</button>
+        </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead class="bg-slate-50 text-slate-500 text-xs uppercase">
-              <tr>
-                <th class="px-6 py-3 text-left">Site</th>
-                <th class="px-6 py-3 text-left">Ref</th>
-                <th class="px-6 py-3 text-left">Status</th>
-                <th class="px-6 py-3 text-left">By</th>
-                <th class="px-6 py-3 text-left">Date</th>
-              </tr>
-            </thead>
+          <table class="stack-table w-full dashboard-table">
+            <thead class="bg-slate-50 border-y border-slate-100"><tr><th>Site</th><th>Git ref</th><th>Status</th><th>Requested by</th><th>Created</th></tr></thead>
             <tbody class="divide-y divide-slate-100">
-              ${recentDeps.length ? recentDeps.map((d) => `
-                <tr class="hover:bg-slate-50 cursor-pointer" onclick="showDeploymentLogs('${d._id}')">
-                  <td class="px-6 py-3 font-medium">${escHtml(d.siteName)}</td>
-                  <td class="px-6 py-3 font-mono text-xs">${escHtml(d.gitRef)}</td>
-                  <td class="px-6 py-3">${badge(d.status)}</td>
-                  <td class="px-6 py-3">${escHtml(d.deployedByUsername || '—')}</td>
-                  <td class="px-6 py-3 text-slate-500">${fmtDate(d.createdAt)}</td>
-                </tr>`).join('') : '<tr><td colspan="5" class="px-6 py-6 text-center text-slate-400">No deployments yet</td></tr>'}
+              ${deployments.length ? deployments.slice(0, 8).map(item => `<tr class="hover:bg-slate-50">
+                <td data-label="Site"><button type="button" class="text-action" data-action="showDeploymentLogs" data-id="${item._id}">${escHtml(item.siteName)}</button></td>
+                <td data-label="Git ref" class="font-mono">${escHtml(item.gitRef)}</td>
+                <td data-label="Status">${badge(item.status)}</td>
+                <td data-label="Requested by">${escHtml(item.deployedByUsername || '—')}</td>
+                <td data-label="Created" class="text-slate-500">${escHtml(fmtDate(item.createdAt))}</td>
+              </tr>`).join('') : '<tr><td colspan="5" class="text-slate-500">No deployments yet</td></tr>'}
             </tbody>
           </table>
         </div>
-      </div>`;
+      </section>`;
   } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
+    view.textContent = err.message;
+    view.className = 'form-error';
   }
 }
 
@@ -182,7 +278,7 @@ async function sites() {
   const content = document.getElementById('page-content');
   if (state.user.role === 'admin') {
     document.getElementById('page-action').innerHTML = `
-      <button onclick="openSiteModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+      <button data-action="openSiteModal" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
         + New Site
       </button>`;
   }
@@ -191,7 +287,7 @@ async function sites() {
     const data = await api('GET', '/sites');
     content.innerHTML = `
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="stack-table w-full text-sm">
           <thead class="bg-slate-50 text-slate-500 text-xs uppercase">
             <tr>
               <th class="px-6 py-3 text-left">Name</th>
@@ -205,19 +301,19 @@ async function sites() {
           <tbody class="divide-y divide-slate-100">
             ${data.length ? data.map((s) => `
               <tr class="hover:bg-slate-50">
-                <td class="px-6 py-3 font-semibold">${escHtml(s.name)}</td>
-                <td class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
-                <td class="px-6 py-3">${s.provisioning ? badge('pending') : iisStateBadge(s.iisState)}</td>
-                <td class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
-                <td class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
-                <td class="px-6 py-3">
+                <td data-label="Name" class="px-6 py-3 font-semibold">${escHtml(s.name)}</td>
+                <td data-label="Physical path" class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
+                <td data-label="IIS state" class="px-6 py-3">${s.provisioning ? badge('pending') : iisStateBadge(s.iisState)}</td>
+                <td data-label="Repository" class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
+                <td data-label="Last deployment" class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
+                <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
-                    ${s.gitRepo && !s.provisioning ? `<button onclick="openDeployModal('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
-                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning ? `<button onclick="openGitHubActions('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
+                    ${s.gitRepo && !s.provisioning ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${state.user.role === 'admin' ? `
-                      ${!s.provisioning ? `<button onclick="openSiteSecrets('${s._id}')" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
-                      <button onclick="openSiteModal('${s._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
-                      <button onclick="deleteSite('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>
+                      ${!s.provisioning ? `<button data-action="openSiteSecrets" data-id="${s._id}" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
+                      <button data-action="openSiteModal" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
+                      <button data-action="deleteSite" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>
                     ` : ''}
                   </div>
                 </td>
@@ -300,7 +396,7 @@ async function openSiteModal(id) {
           <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">
             ${id ? 'Update' : 'Create'} Site
           </button>
-          <button type="button" onclick="closeModal()" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">
+          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">
             Cancel
           </button>
         </div>
@@ -370,7 +466,7 @@ async function openDeployModal(siteId, siteName) {
           <input id="deploy-ref" name="gitRef" required placeholder="main"
             class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
           <div id="refs-container" class="mt-2 flex flex-wrap gap-1"></div>
-          <button type="button" id="load-refs-btn" onclick="loadRefs('${siteId}')"
+          <button type="button" id="load-refs-btn" data-action="loadRefs" data-id="${siteId}"
             class="mt-2 text-xs text-indigo-600 hover:underline">Load available branches/tags</button>
         </div>
         <div id="deploy-form-error" class="text-red-500 text-sm hidden"></div>
@@ -378,7 +474,7 @@ async function openDeployModal(siteId, siteName) {
           <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">
             🚀 Deploy
           </button>
-          <button type="button" onclick="closeModal()" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">
+          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">
             Cancel
           </button>
         </div>
@@ -410,7 +506,7 @@ async function loadRefs(siteId) {
     const refs = await api('GET', `/sites/${siteId}/refs`);
     const input = document.getElementById('deploy-ref');
     container.innerHTML = refs.map((r) => `
-      <button type="button" onclick="document.getElementById('deploy-ref').value=this.dataset.ref" data-ref="${escHtml(r.name)}"
+      <button type="button" data-action="useRef" data-ref="${escHtml(r.name)}"
         class="text-xs ${r.type === 'branch' ? 'bg-indigo-100 text-indigo-700' : 'bg-green-100 text-green-700'} px-2 py-0.5 rounded-full hover:opacity-80 transition-opacity">
         ${r.type === 'branch' ? '⎇' : '🏷'} ${escHtml(r.name)}
       </button>`).join('');
@@ -430,7 +526,7 @@ async function deployments() {
     const data = await api('GET', '/deployments');
     content.innerHTML = `
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="stack-table w-full text-sm">
           <thead class="bg-slate-50 text-slate-500 text-xs uppercase">
             <tr>
               <th class="px-6 py-3 text-left">Site</th>
@@ -445,14 +541,14 @@ async function deployments() {
           <tbody class="divide-y divide-slate-100">
             ${data.length ? data.map((d) => `
               <tr class="hover:bg-slate-50">
-                <td class="px-6 py-3 font-semibold">${escHtml(d.siteName)}</td>
-                <td class="px-6 py-3 font-mono text-xs">${escHtml(d.gitRef)}</td>
-                <td class="px-6 py-3 font-mono text-xs text-slate-500">${d.resolvedCommit ? escHtml(d.resolvedCommit.slice(0, 8)) : '—'}</td>
-                <td class="px-6 py-3">${badge(d.status)}</td>
-                <td class="px-6 py-3">${escHtml(d.deployedByUsername || '—')}</td>
-                <td class="px-6 py-3 text-slate-500 text-xs">${fmtDate(d.createdAt)}</td>
-                <td class="px-6 py-3">
-                  <button onclick="showDeploymentLogs('${d._id}')"
+                <td data-label="Site" class="px-6 py-3 font-semibold">${escHtml(d.siteName)}</td>
+                <td data-label="Git ref" class="px-6 py-3 font-mono text-xs">${escHtml(d.gitRef)}</td>
+                <td data-label="Commit" class="px-6 py-3 font-mono text-xs text-slate-500">${d.resolvedCommit ? escHtml(d.resolvedCommit.slice(0, 8)) : '—'}</td>
+                <td data-label="Status" class="px-6 py-3">${badge(d.status)}</td>
+                <td data-label="Requested by" class="px-6 py-3">${escHtml(d.deployedByUsername || '—')}</td>
+                <td data-label="Created" class="px-6 py-3 text-slate-500 text-xs">${fmtDate(d.createdAt)}</td>
+                <td data-label="Logs" class="px-6 py-3">
+                  <button data-action="showDeploymentLogs" data-id="${d._id}"
                     class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">
                     View Logs
                   </button>
@@ -474,12 +570,12 @@ function showDeploymentLogs(id) {
         <span id="dep-status-badge"></span>
       </div>
       <pre id="log-box" class="bg-slate-900 text-slate-100 text-sm rounded-xl p-4 h-96 overflow-y-auto whitespace-pre-wrap"></pre>
-      <button onclick="closeModal()" class="mt-4 w-full border border-slate-300 rounded-lg py-2">Close</button>
+      <button data-action="closeModal" class="mt-4 w-full border border-slate-300 rounded-lg py-2">Close</button>
     </div>`);
   const logBox = document.getElementById('log-box');
   const statusBadge = document.getElementById('dep-status-badge');
   async function refresh() {
-    if (!logBox.isConnected || !state.token) return;
+    if (!logBox.isConnected || !state.user) return;
     try {
       const record = await api('GET', `/deployments/${id}`);
       statusBadge.innerHTML = badge(record.status);
@@ -499,7 +595,7 @@ function showDeploymentLogs(id) {
 async function scripts() {
   const content = document.getElementById('page-content');
   document.getElementById('page-action').innerHTML = `
-    <button onclick="openScriptModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+    <button data-action="openScriptModal" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
       + New Script
     </button>`;
 
@@ -513,14 +609,14 @@ async function scripts() {
           <div class="px-4 py-3 border-b border-slate-100 font-semibold text-slate-700 text-sm">Saved Scripts</div>
           <div id="scripts-list" class="divide-y divide-slate-100">
             ${data.length ? data.map((s) => `
-              <div class="px-4 py-3 flex items-center justify-between hover:bg-slate-50 cursor-pointer" onclick="selectScript('${s._id}')">
+              <div class="px-4 py-3 flex items-center justify-between hover:bg-slate-50 cursor-pointer" data-action="selectScript" data-id="${s._id}">
                 <div>
                   <div class="font-medium text-sm text-slate-800">${escHtml(s.name)}</div>
                   <div class="text-xs text-slate-400">${s.type}</div>
                 </div>
                 <div class="flex gap-1">
-                  <button onclick="event.stopPropagation(); openScriptModal('${s._id}')" class="text-slate-400 hover:text-indigo-600 text-xs px-2 py-1">✏️</button>
-                  <button onclick="event.stopPropagation(); deleteScript('${s._id}', this.dataset.name)" data-name="${escHtml(s.name)}" class="text-slate-400 hover:text-red-500 text-xs px-2 py-1">🗑️</button>
+                  <button aria-label="Edit script" data-action="openScriptModal" data-id="${s._id}" class="text-slate-400 hover:text-indigo-600 text-xs px-2 py-1">✏️</button>
+                  <button aria-label="Delete script" data-action="deleteScript" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-slate-400 hover:text-red-500 text-xs px-2 py-1">🗑️</button>
                 </div>
               </div>`).join('') : '<div class="px-4 py-8 text-center text-slate-400 text-sm">No scripts yet</div>'}
           </div>
@@ -537,7 +633,7 @@ async function scripts() {
                   <option value="batch">Batch</option>
                 </select>
               </div>
-              <button id="run-script-btn" onclick="runScript()"
+              <button id="run-script-btn" data-action="runScript"
                 class="bg-green-600 hover:bg-green-700 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition-colors">
                 ▶ Run
               </button>
@@ -549,7 +645,7 @@ async function scripts() {
           <div class="bg-white rounded-2xl shadow-sm border border-slate-200">
             <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
               <span class="font-semibold text-slate-700 text-sm">Output</span>
-              <button onclick="clearOutput()" class="text-xs text-slate-400 hover:text-slate-600">Clear</button>
+              <button data-action="clearOutput" class="text-xs text-slate-400 hover:text-slate-600">Clear</button>
             </div>
             <div id="script-output" class="bg-slate-900 rounded-b-2xl p-4 min-h-32 max-h-64 overflow-y-auto"></div>
           </div>
@@ -587,7 +683,7 @@ async function runScript() {
     appendOutput(`Approval SHA-256 ${job.hash}`);
     if (!document.getElementById('script-output')) return;
     const update = async () => {
-      if (!button.isConnected || !state.token) return;
+      if (!button.isConnected || !state.user) return;
       try {
         const result = await api('GET', `/management/operations/${job._id}`);
         if (['pending', 'running'].includes(result.status)) return setTimeout(update, 1500);
@@ -648,7 +744,7 @@ async function openScriptModal(id) {
         <div id="script-form-error" class="text-red-500 text-sm hidden"></div>
         <div class="flex gap-3">
           <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">Save</button>
-          <button type="button" onclick="closeModal()" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Cancel</button>
+          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Cancel</button>
         </div>
       </form>
     </div>`);
@@ -686,7 +782,7 @@ async function deleteScript(id, name) {
 async function users() {
   const content = document.getElementById('page-content');
   document.getElementById('page-action').innerHTML = `
-    <button onclick="openUserModal()" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
+    <button data-action="openUserModal" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
       + New User
     </button>`;
   content.innerHTML = `<div class="text-slate-400">Loading...</div>`;
@@ -694,7 +790,7 @@ async function users() {
     const data = await api('GET', '/users');
     content.innerHTML = `
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
-        <table class="w-full text-sm">
+        <table class="stack-table w-full text-sm">
           <thead class="bg-slate-50 text-slate-500 text-xs uppercase">
             <tr>
               <th class="px-6 py-3 text-left">Username</th>
@@ -707,18 +803,18 @@ async function users() {
           <tbody class="divide-y divide-slate-100">
             ${data.map((u) => `
               <tr class="hover:bg-slate-50">
-                <td class="px-6 py-3 font-semibold">${escHtml(u.username)}</td>
-                <td class="px-6 py-3">
+                <td data-label="Username" class="px-6 py-3 font-semibold">${escHtml(u.username)}</td>
+                <td data-label="Role" class="px-6 py-3">
                   <span class="text-xs font-medium px-2 py-0.5 rounded-full ${u.role === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-slate-100 text-slate-600'}">
                     ${u.role}
                   </span>
                 </td>
-                <td class="px-6 py-3">${u.active ? '<span class="badge-success">Active</span>' : '<span class="badge-failed">Inactive</span>'}</td>
-                <td class="px-6 py-3 text-slate-500 text-xs">${fmtDate(u.createdAt)}</td>
-                <td class="px-6 py-3">
+                <td data-label="Status" class="px-6 py-3">${u.active ? '<span class="badge-success">Active</span>' : '<span class="badge-failed">Inactive</span>'}</td>
+                <td data-label="Created" class="px-6 py-3 text-slate-500 text-xs">${fmtDate(u.createdAt)}</td>
+                <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2">
-                    <button onclick="openUserModal('${u._id}')" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>
-                    ${u._id !== state.user._id ? `<button onclick="deleteUser('${u._id}', this.dataset.name)" data-name="${escHtml(u.username)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>` : ''}
+                    <button data-action="openUserModal" data-id="${u._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>
+                    ${u._id !== state.user._id ? `<button data-action="deleteUser" data-id="${u._id}" data-name="${escHtml(u.username)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>` : ''}
                   </div>
                 </td>
               </tr>`).join('')}
@@ -746,7 +842,7 @@ async function openUserModal(id) {
         </div>
         <div>
           <label class="block text-sm font-medium text-slate-700 mb-1">${id ? 'New Password (leave blank to keep)' : 'Password *'}</label>
-          <input name="password" type="password" ${id ? '' : 'required'}
+          <input name="password" type="password" autocomplete="new-password" minlength="14" ${id ? '' : 'required'}
             class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
         </div>
         <div>
@@ -766,7 +862,7 @@ async function openUserModal(id) {
           <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">
             ${id ? 'Update' : 'Create'} User
           </button>
-          <button type="button" onclick="closeModal()" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Cancel</button>
+          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Cancel</button>
         </div>
       </form>
     </div>`);
@@ -878,7 +974,7 @@ async function serverPage() {
     };
   }
   async function refresh() {
-    if (!view.isConnected || !state.token) return;
+    if (!view.isConnected || !state.user) return;
     try {
       const { status, sampledAt, iis, metrics, events, technologies, errors } = await api('GET', '/management/server');
       const memory = metrics?.memoryBytes;
@@ -928,7 +1024,7 @@ async function operations() {
   view.textContent = 'Loading…';
   document.getElementById('page-content').replaceChildren(view);
   async function refresh() {
-    if (!view.isConnected || !state.token) return;
+    if (!view.isConnected || !state.user) return;
     try {
       const jobs = await api('GET', '/management/operations');
       view.innerHTML = jobs.length ? table(['Queued', 'Job', 'Requested by', 'Status', 'Result', 'ID'],
@@ -942,7 +1038,7 @@ async function operations() {
 
 async function vaultPage() {
   const content = document.getElementById('page-content');
-  document.getElementById('page-action').innerHTML = `<button class="${buttonStyle}" onclick="openVaultForm()">Add or rotate secret</button>`;
+  document.getElementById('page-action').innerHTML = `<button class="${buttonStyle}" data-action="openVaultForm">Add or rotate secret</button>`;
   content.textContent = 'Loading…';
   try {
     const entries = await api('GET', '/management/vault');
@@ -1037,7 +1133,7 @@ async function openGitHubActions(id) {
             ${escHtml(run.workflowName || 'Workflow ' + run.workflowId)}
           </a>
           <span>${escHtml(run.conclusion || run.status.replace('_', ' '))}</span>
-          ${run.deployment ? `<button type="button" class="text-indigo-700 underline" onclick="showDeploymentLogs('${run.deployment.id}')">Deployment ${escHtml(run.deployment.status)}</button>` : ''}
+          ${run.deployment ? `<button type="button" class="text-indigo-700 underline" data-action="showDeploymentLogs" data-id="${run.deployment.id}">Deployment ${escHtml(run.deployment.status)}</button>` : ''}
         </div>
         <p class="text-xs text-slate-500">${escHtml(run.branch)} · ${escHtml(run.commit.slice(0, 8))} · Attempt ${run.attempt} · ${fmtDate(run.runUpdatedAt)}</p>
       </div>`).join('') : '<p class="text-sm text-slate-500">No matching workflow runs received.</p>';
@@ -1069,7 +1165,7 @@ async function openGitHubActions(id) {
       };
     }
     async function refresh() {
-      if (!view.isConnected || !state.token) return;
+      if (!view.isConnected || !state.user) return;
       try { showRuns(await api('GET', `/sites/${id}/github`)); }
       catch (err) { view.textContent = err.message; }
       setTimeout(refresh, 5000);
@@ -1095,12 +1191,27 @@ function queueForm(id, path, method, payload) {
   });
 }
 
-/* ===== INIT ===== */
-if (state.token) {
-  api('GET', '/auth/me').then(({ user }) => {
-    state.user = user;
-    showApp();
-  }).catch(showLogin);
-} else {
-  showLogin();
-}
+// Keep action dispatch explicit so page and dialog templates can use a strict script policy.
+const actions = {
+  closeModal, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
+  showDeploymentLogs, loadRefs, selectScript, openScriptModal, deleteScript, runScript, clearOutput,
+  openUserModal, deleteUser, openVaultForm,
+  serverPage: () => navigate('serverPage'),
+  deploymentsPage: () => navigate('deployments'),
+  useRef: (_id, _name, element) => { document.getElementById('deploy-ref').value = element.dataset.ref; },
+};
+document.addEventListener('click', event => {
+  const target = event.target.closest('[data-action]');
+  if (target && Object.hasOwn(actions, target.dataset.action)) {
+    actions[target.dataset.action](target.dataset.id, target.dataset.name, target);
+  }
+});
+
+try {
+  localStorage.removeItem('dt_token');
+  localStorage.removeItem('dt_user');
+} catch { }
+api('GET', '/auth/me').then(({ user }) => {
+  state.user = user;
+  showApp();
+}).catch(err => showLogin(err.status === 401 ? '' : err.message));
