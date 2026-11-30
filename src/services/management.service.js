@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { isIP } = require('node:net');
 const { createHash } = require('node:crypto');
 const Operation = require('../models/Operation');
 const ServerSnapshot = require('../models/ServerSnapshot');
@@ -59,7 +60,19 @@ const secretInput = z.object({
 const siteBinding = siteId.extend({
   binding: binding.refine(value => Boolean(value.hostname), 'Enter the IIS hostname'),
 });
+const server = z.string().trim().min(1).max(253).transform(value => value.toLowerCase())
+  .refine(value => Boolean(isIP(value)) || value.split('.')
+    .every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)), 'Enter an IIS server name or IP address');
+const iisInventory = z.object({ server, offset: z.number().int().min(0).default(0) });
+const iisImport = z.object({
+  server,
+  manageEligible: z.boolean().default(false),
+  sites: z.array(z.object({ id: z.number().int().positive(), revision: taskHash })).min(1).max(50)
+    .refine(items => new Set(items.map(item => item.id)).size === items.length, 'Select each IIS site once'),
+});
 const schemas = {
+  'iis.inventory': iisInventory,
+  'iis.import': iisImport,
   'site.bind': siteBinding,
   'mail.read': network.mailRead,
   'mail.domain': network.mailDomain,
@@ -115,7 +128,11 @@ async function listSites() {
   const [sites, snapshot] = await Promise.all([Site.find().select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(), serverSnapshot(false)]);
   const states = new Map((snapshot.status === 'online' ? snapshot.iis?.sites || [] : [])
     .map(site => [site.name.toLowerCase(), site.state]));
-  return sites.map(site => ({ ...site, iisState: states.get(site.name.toLowerCase()) || 'Unknown' }));
+  return sites.map(site => ({
+    ...site,
+    iisState: (!site.iisImport || site.iisImport.server === snapshot.iis?.server) &&
+      states.get(site.name.toLowerCase()) || 'Unknown',
+  }));
 }
 
 function listOperations() {
@@ -131,6 +148,6 @@ function listVault() {
 }
 
 module.exports = {
-  enqueue, schemas, siteBinding, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
+  enqueue, schemas, iisInventory, iisImport, siteBinding, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
   hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault,
 };

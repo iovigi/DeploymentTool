@@ -196,7 +196,7 @@
     .menu-toggle { display: grid; place-items: center; flex: none; }
     .nav-scrim { display: block; position: fixed; z-index: 25; inset: 0; width: 100%; background: #101a3977; }
     .page-header { min-height: 3.65rem; }
-    #page-action > button { font-size: .75rem; padding-inline: .65rem; }
+    #page-action button { font-size: .75rem; padding-inline: .65rem; }
   }
   @media (max-width: 600px) {
     .stack-table, .stack-table tbody { display: block; }

@@ -65,8 +65,9 @@ function error(status, message) {
 
 async function configure(input) {
   const { id, triggers } = triggerConfig.parse(input);
-  const site = await Site.findById(id).select('gitRepo provisioning');
+  const site = await Site.findById(id).select('gitRepo provisioning iisImport.readOnly');
   if (!site) throw error(404, 'Site not found');
+  if (site.iisImport?.readOnly) throw error(409, 'This imported site is registered for inventory only');
   if (site.provisioning) throw error(409, 'Complete site provisioning first');
   const name = getRepository(site.gitRepo);
   if (triggers.length && !name) throw error(400, 'Configure a github.com HTTPS Git repository for the site first');

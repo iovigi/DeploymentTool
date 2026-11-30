@@ -2,6 +2,8 @@ const path = require('node:path').win32;
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
 const { isStillEnabled } = require('../services/github.service');
+const imports = require('./iis-import');
+const { csv, root, escapeRegex, isProtected, importRoots, sitePath } = require('./site-paths');
 const network = require('./network');
 const git = require('../services/git.service');
 const service = require('../services/management.service');
@@ -9,40 +11,24 @@ const vault = require('../services/vault.service');
 const { invoke, checkHttp } = require('./windows');
 const { setTimeout: delay } = require('node:timers/promises');
 
-const csv = name => (process.env[name] || '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
-const root = () => path.resolve(process.env.IIS_SITES_ROOT);
-const escapeRegex = value => value.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
 const defaults = [{ protocol: 'http', port: 80, hostname: '' }];
 
-function sitePath(value) {
-  if (!/^[a-z]:\\/i.test(value)) throw new Error('Physical path must use an absolute local drive path');
-  const result = path.normalize(value);
-  const directoryName = path.basename(result);
-  if (path.dirname(result).toLowerCase() !== root().toLowerCase() ||
-    !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(directoryName) ||
-    /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(directoryName)) {
-    throw new Error('Physical path must be a direct child of IIS_SITES_ROOT with a simple directory name');
-  }
-  return result;
-}
-
 function configuration(site, action, extra = {}) {
+  if (site.iisImport?.readOnly) throw new Error('This imported site is registered for inventory only');
   const proposed = service.siteCreate.parse({
     ...site.toObject(), bindings: site.bindings?.map(binding => ({
       protocol: binding.protocol, port: binding.port, hostname: binding.hostname || '',
       ...(binding.certificateThumbprint && { certificateThumbprint: binding.certificateThumbprint }),
     })),
   });
-  if (csv('IIS_PROTECTED_SITES').includes(site.name.toLowerCase()) ||
-      csv('IIS_PROTECTED_POOLS').includes(site.appPoolName.toLowerCase())) {
-    throw new Error('This IIS site or pool is protected');
-  }
+  if (isProtected(site.name, site.appPoolName)) throw new Error('This IIS site or pool is protected');
   if (!site.managed && !csv('IIS_LEGACY_SITES').includes(site.name.toLowerCase())) {
     throw new Error('Existing site requires local enrollment in IIS_LEGACY_SITES');
   }
   return {
-    ...proposed, action, ...extra, siteRoot: root(), appPoolName: site.appPoolName,
-    physicalPath: sitePath(site.physicalPath),
+    ...proposed, action, ...extra, appPoolName: site.appPoolName,
+    ...sitePath(site.physicalPath, site.iisImport?.server ? importRoots() : [root()]),
+    ...(site.iisImport?.server && { importedServer: site.iisImport.server, importedSiteId: site.iisImport.siteId }),
   };
 }
 
@@ -59,7 +45,7 @@ async function getSite(id) {
 async function createSite(payload) {
   let site = await Site.findOne({ name: { $regex: '^' + escapeRegex(payload.name) + '$', $options: 'i' } });
   if (site && (!site.provisioning || !site.managed || site.name !== payload.name)) throw new Error('Site name is already registered');
-  const physicalPath = sitePath(payload.physicalPath || path.join(root(), payload.name.toLowerCase().replace(/[ .]+/g, '-')));
+  const { physicalPath } = sitePath(payload.physicalPath || path.join(root(), payload.name.toLowerCase().replace(/[ .]+/g, '-')));
   if (!site) {
     site = new Site({ name: payload.name });
     site.appPoolName = 'DT-' + site.id;
@@ -83,7 +69,7 @@ async function createSite(payload) {
 async function updateSite({ id, ...settings }) {
   const site = await getSite(id);
   if (site.provisioning) throw new Error('Retry site creation to complete provisioning');
-  if (settings.physicalPath && sitePath(settings.physicalPath).toLowerCase() !== sitePath(site.physicalPath).toLowerCase()) {
+  if (settings.physicalPath && path.normalize(settings.physicalPath).toLowerCase() !== path.normalize(site.physicalPath).toLowerCase()) {
     throw new Error('Physical path is fixed after provisioning');
   }
   delete settings.physicalPath;
@@ -112,7 +98,8 @@ async function addSiteBinding({ id, binding }) {
 
 async function deleteSite({ id }) {
   const site = await getSite(id);
-  await iis(site, 'delete', { provisioning: site.provisioning });
+  if (!site.iisImport?.server) await iis(site, 'delete', { provisioning: site.provisioning });
+  // Imported IIS objects outlive their DeploymentTool registration.
   await site.deleteOne();
   return { siteId: id, name: site.name };
 }
@@ -176,6 +163,8 @@ async function restartIis() {
 }
 
 const operations = {
+  'iis.inventory': imports.inventory,
+  'iis.import': imports.register,
   'site.create': createSite,
   'site.update': updateSite,
   'site.bind': addSiteBinding,

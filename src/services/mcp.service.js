@@ -62,9 +62,13 @@ function createMcpServer(user) {
       cloudflare.recordId.extend({ confirm: z.literal(true) }), cloudflare.remove);
     tool('preview_dns_records', 'Preview DNS records and setup instructions for IIS or SMTP',
       cloudflare.presetFields, cloudflare.preview, true);
+    queue('preview_iis_import', 'List existing sites on the IIS server attached to the worker. The job returns a paginated preview.',
+      'iis.inventory', service.iisInventory);
+    queue('import_iis_sites', 'Register selected existing IIS sites with ID and revision from a preview',
+      'iis.import', service.iisImport);
     queue('create_site', 'Queue IIS site creation with a dedicated app pool', 'site.create', service.siteCreate);
     queue('update_site', 'Queue changes to IIS site settings', 'site.update', service.siteUpdate);
-    queue('delete_site', 'Queue removal of IIS site and its dedicated app pool. Keeps physical files.', 'site.delete', service.siteId);
+    queue('delete_site', 'Remove an imported registration, or queue removal of a tool-created IIS site and its pool. Keeps physical files.', 'site.delete', service.siteId);
     queue('restart_iis', 'Schedule a full IIS restart. This interrupts sites hosted in IIS. Requires confirm=true.',
       'iis.restart', service.restartInput);
     queue('run_powershell', 'Queue exact script content for execution only if locally approved on Windows',

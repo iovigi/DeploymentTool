@@ -18,12 +18,26 @@ const githubTriggerSchema = new mongoose.Schema({
   autoDeploy: { type: Boolean, default: false },
 }, { _id: false });
 
+const iisImportSchema = new mongoose.Schema({
+  server: { type: String, required: true },
+  siteId: { type: Number, required: true },
+  readOnly: { type: Boolean, required: true },
+  reason: String,
+  importedAt: { type: Date, required: true },
+  nativeRuntime: String,
+  nativeBindings: [{
+    _id: false, protocol: String, information: String, certificateThumbprint: String,
+    certificateStore: String, sslFlags: Number,
+  }],
+}, { _id: false });
+
 const siteSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
     physicalPath: { type: String, required: true },
     appPoolName: { type: String, default: '' },
     bindings: { type: [bindingSchema], default: [{ protocol: 'http', port: 80, hostname: '' }] },
+    iisImport: iisImportSchema,
     managed: { type: Boolean, default: false },
     provisioning: { type: Boolean, default: false },
     runtime: { type: String, enum: ['unmanaged', 'net-v4', 'net-v2'], default: 'unmanaged' },
@@ -42,5 +56,8 @@ const siteSchema = new mongoose.Schema(
 );
 
 siteSchema.index({ githubRepository: 1 });
+siteSchema.index({ 'iisImport.server': 1, 'iisImport.siteId': 1 }, {
+  unique: true, partialFilterExpression: { 'iisImport.server': { $type: 'string' } },
+});
 
 module.exports = mongoose.model('Site', siteSchema);

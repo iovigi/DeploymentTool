@@ -278,9 +278,10 @@ async function sites() {
   const content = document.getElementById('page-content');
   if (state.user.role === 'admin') {
     document.getElementById('page-action').innerHTML = `
-      <button data-action="openSiteModal" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-        + New Site
-      </button>`;
+      <div class="flex gap-2">
+        <button type="button" data-action="openIisImport" class="${secondaryButton}">Import IIS sites</button>
+        <button type="button" data-action="openSiteModal" class="${buttonStyle}">+ New Site</button>
+      </div>`;
   }
   content.innerHTML = `<div class="text-slate-400">Loading...</div>`;
   try {
@@ -301,19 +302,22 @@ async function sites() {
           <tbody class="divide-y divide-slate-100">
             ${data.length ? data.map((s) => `
               <tr class="hover:bg-slate-50">
-                <td data-label="Name" class="px-6 py-3 font-semibold">${escHtml(s.name)}</td>
+                <td data-label="Name" class="px-6 py-3 font-semibold">${escHtml(s.name)}
+                  ${s.iisImport ? `<div class="font-normal text-xs text-slate-500">${escHtml(s.iisImport.server)} · ${s.iisImport.readOnly ? 'View only' : 'Imported'}</div>` : ''}
+                </td>
                 <td data-label="Physical path" class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
                 <td data-label="IIS state" class="px-6 py-3">${s.provisioning ? badge('pending') : iisStateBadge(s.iisState)}</td>
                 <td data-label="Repository" class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
                 <td data-label="Last deployment" class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
                 <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
-                    ${s.gitRepo && !s.provisioning ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
-                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
+                    ${s.gitRepo && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
+                    ${s.iisImport ? `<button data-action="openImportedSite" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Import details</button>` : ''}
                     ${state.user.role === 'admin' ? `
-                      ${!s.provisioning ? `<button data-action="openSiteSecrets" data-id="${s._id}" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
+                      ${!s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openSiteSecrets" data-id="${s._id}" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
                       <button data-action="openSiteModal" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
-                      <button data-action="deleteSite" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>
+                      <button data-action="${s.iisImport ? 'removeImportedSite' : 'deleteSite'}" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">${s.iisImport ? 'Remove registration' : 'Delete'}</button>
                     ` : ''}
                   </div>
                 </td>
@@ -1193,7 +1197,7 @@ function queueForm(id, path, method, payload) {
 
 // Keep action dispatch explicit so page and dialog templates can use a strict script policy.
 const actions = {
-  closeModal, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
+  closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
   showDeploymentLogs, loadRefs, selectScript, openScriptModal, deleteScript, runScript, clearOutput,
   openUserModal, deleteUser, openVaultForm,
   serverPage: () => navigate('serverPage'),

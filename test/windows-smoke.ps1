@@ -120,6 +120,27 @@ try {
     Assert-Http $hostname 49161 http
     Assert-Http $hostname 49162 https
 
+    Write-Host 'Scanning this IIS server and checking the existing site ID and bindings'
+    $inventory = Invoke-Helper 'iis.ps1' @{
+        action = 'inventory'; server = '127.0.0.1'; roots = @($root); offset = 0
+    }
+    $discovered = $inventory.sites | Where-Object name -eq $site.name
+    if ($inventory.server -ne [Environment]::MachineName -or !$discovered -or $discovered.restriction -or
+        $discovered.physicalPath -ne $site.physicalPath -or $discovered.appPoolName -ne $site.appPoolName -or
+        $discovered.bindings.Count -ne 3 -or ($discovered.bindings | Where-Object protocol -eq 'https').certificateThumbprint -ne $cert.Thumbprint) {
+        throw 'The IIS inventory did not report the existing IIS configuration'
+    }
+    $target = Invoke-Helper 'iis.ps1' @{
+        action = 'inventory'; server = $inventory.server; roots = @($root); ids = @($discovered.id)
+    }
+    if ($target.sites.Count -ne 1 -or $target.sites[0].id -ne $discovered.id) { throw 'IIS site ID selection failed' }
+    $null = Invoke-Helper 'iis.ps1' ($addition + @{ importedServer = $inventory.server; importedSiteId = $discovered.id })
+    $rejected = $false
+    try {
+        $null = Invoke-Helper 'iis.ps1' @{ action = 'inventory'; server = '192.0.2.254'; roots = @($root) }
+    } catch { $rejected = $true }
+    if (!$rejected) { throw 'The worker accepted a different IIS server' }
+
     Write-Host 'Replacing an isolated Windows hosts fixture and retaining a backup'
     $hostsPath = Join-Path $root 'hosts-fixture'
     $utf8 = [Text.UTF8Encoding]::new($false)

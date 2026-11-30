@@ -6,7 +6,7 @@ $result = @{
     sampleErrors = @()
     events = @()
     metrics = @{}
-    iis = @{ services = @(); sites = @() }
+    iis = @{ server = [Environment]::MachineName.ToLowerInvariant(); services = @(); sites = @() }
     technologies = @{ modules = @(); handlers = @(); runtimeVersions = @() }
 }
 try {

@@ -49,6 +49,7 @@ flowchart LR
 | `AUTH_TRUST_PROXY` | Dashboard | Optional IP address or comma-separated CIDRs for a trusted TCP reverse proxy that overwrites forwarded client addresses. Leave unset for direct connections and standard iisnode named-pipe hosting. |
 | `IIS_SITES_ROOT` | Worker | Dedicated absolute local directory with no reparse points in its path. |
 | `IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS` | Worker | Comma-separated IIS names. Include the dashboard site and pool. |
+| `IIS_IMPORT_ROOTS` | Worker | Optional semicolon-separated additional local site roots, e.g. `D:\inetpub;E:\WebSites`. Only used for managed imports. |
 | `IIS_LEGACY_SITES` | Worker | Comma-separated names explicitly enrolled for management during an upgrade. |
 | `IIS_HEALTH_URL`, `IIS_HEALTH_HOST` | Worker | Loopback URL ending in `/healthz` and optional IIS Host header. E.g. `http://127.0.0.1:80/healthz` and `deploy.example.com`. Use an IIS binding that serves the health endpoint directly. For HTTPS, the worker validates the certificate. |
 | `ALLOW_IIS_RESTART` | Worker | Set to `true` to enable full IIS restart jobs. Defaults to disabled. |
@@ -80,6 +81,15 @@ Choose **No Managed Code** for static sites and applications using installed ASP
 Set a credential-free HTTPS repository URL, then queue a deployment for a branch, tag or commit. Git runs under the service identity, so provision private Git credentials for that account and for the dashboard identity if it needs to list refs. The worker checks out the specific commit in the registered directory, executes any locally approved pre/post tasks, and recycles the site's pool. Build and publish steps can be handled by an approved post-deploy task. Jobs run serially. Removing a site removes its dedicated pool and IIS site configuration and preserves physical files.
 
 For an upgrade, existing site records remain visible. To manage one, enroll its name in `IIS_LEGACY_SITES`, ensure its physical path is an immediate child of the worker root, and verify its IIS pool is dedicated to that site, uses `ApplicationPoolIdentity`, and matches the stored name and path. Bring legacy HTTPS binding definitions up to date with the installed thumbprints. If paths or pools need migration, update IIS and the existing records together during a maintenance window. Previous deployment history remains available, and only jobs queued by the new UI, REST API, or MCP run under the worker.
+
+## Import an existing IIS site
+
+1. Open **Sites → Import IIS sites**. Enter the Windows worker machine's name, its fully qualified name or an IP assigned to one of its network interfaces. Use `localhost` to select that worker's IIS. Each DeploymentTool installation manages the IIS instance on its worker. For a different Windows server, run a worker from a separate DeploymentTool installation on that server.
+2. Scan and review the site names, state, physical paths and management eligibility. Select up to 50 sites per import. Already registered sites are left in place. If an IIS site changes between preview and import, scan it again.
+3. Leave **Allow management for eligible sites** clear to register sites for inventory only. Select it to enable editing, Vault bindings and deploys on eligible sites. Every imported site keeps its existing IIS configuration, application pool and files. **Import details** shows its original bindings and IIS identity. **Remove registration** removes its DeploymentTool record and keeps the site and pool in IIS.
+4. Eligible sites require a dedicated pool using `ApplicationPoolIdentity`, a supported HTTP/HTTPS binding configuration and a plain directory directly under `IIS_SITES_ROOT` or a configured `IIS_IMPORT_ROOTS` directory. Include only roots whose site files and Git metadata are writable by the worker and trusted administrators. Protected sites, shared pools, additional applications, specific-IP bindings, and paths outside the configured roots remain view only.
+
+For REST, queue `POST /api/sites/import/preview` with `{ "server": "web01", "offset": 0 }` and fetch the job result from `GET /api/management/operations/:id`. Pass the selected `id` and `revision` values from the preview's `sites` array to `POST /api/sites/import` as `{ "server": "web01", "manageEligible": true, "sites": [...] }`. Admins can also use MCP `preview_iis_import` and `import_iis_sites`.
 
 ## GitHub Actions triggers
 
@@ -147,7 +157,8 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET / POST | `/api/sites` | List registered sites / queue site creation (admin). |
-| GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (admin). |
+| GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (admin). For an import, removal unregisters the site. |
+| POST | `/api/sites/import/preview`, `/api/sites/import` | Admin. Scan the worker's IIS or register selected existing sites. |
 | GET | `/api/sites/:id/refs` | List Git branches and tags. |
 | GET / PUT | `/api/sites/:id/github` | Read triggers and recent GitHub Actions runs / replace site triggers (admin). |
 | POST | `/api/github/webhook` | Receive signed GitHub workflow run events. Uses GitHub HMAC instead of JWT. |
@@ -204,6 +215,6 @@ Run the dashboard with `npm start`. The Windows worker starts with `npm run work
 
 The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, applies a fixture secret, restarts IIS on the test runner and executes an approved task under a local standard account. Run it through GitHub Actions or with `powershell -File test/windows-smoke.ps1` on an isolated Windows Server.
 
-The Windows checks also cover appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer, including a check that rejects a local forwarding loop. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.
+The Windows checks also cover scanning native IIS site IDs and bindings, verifying the worker's server identity, appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer, including a check that rejects a local forwarding loop. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.
 
 Update this README alongside changes to functionality, configuration, APIs and verification.

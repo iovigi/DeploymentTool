@@ -20,6 +20,7 @@ async function enqueueDeployment({ siteId, gitRef }, user) {
   validation.gitRef.parse(gitRef);
   const site = await Site.findById(siteId);
   if (!site) throw Object.assign(new Error('Site not found'), { status: 404 });
+  if (site.iisImport?.readOnly) throw Object.assign(new Error('This imported site is registered for inventory only'), { status: 409 });
   if (!site.gitRepo) throw Object.assign(new Error('Site has no Git repository'), { status: 400 });
   if (site.provisioning) throw Object.assign(new Error('Site provisioning is incomplete'), { status: 409 });
   return Deployment.create({

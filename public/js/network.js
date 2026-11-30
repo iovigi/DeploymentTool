@@ -31,7 +31,10 @@ function handleNetworkForm(form, onSubmit) {
 }
 
 async function networkJob(method, path, payload) {
-  const job = await api(method, '/network' + path, payload);
+  return waitForJob(await api(method, '/network' + path, payload));
+}
+
+async function waitForJob(job) {
   for (let attempt = 0; attempt < 80; attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 1500));
     const value = await api('GET', '/management/operations/' + job._id);
@@ -293,7 +296,7 @@ function showDnsDrafts(zone, input, preview, url, refresh) {
 
 async function bindIisForm(hostname) {
   try {
-    const sites = (await api('GET', '/sites')).filter(site => !site.provisioning);
+    const sites = (await api('GET', '/sites')).filter(site => !site.provisioning && !site.iisImport?.readOnly);
     if (!sites.length) throw new Error('Create a managed IIS site first');
     networkForm('Add IIS hostname binding', `
       <label class="block text-sm">Site<select name="site" class="${inputStyle}">
@@ -502,4 +505,127 @@ async function hostsPage() {
 
   try { render(await networkJob('POST', '/hosts/read', {})); }
   catch (err) { layout.textContent = err.message; }
+}
+
+async function openIisImport() {
+  let suggestion = 'localhost';
+  try { suggestion = (await api('GET', '/management/server')).iis?.server || suggestion; }
+  catch (err) { return toast(err.message, 'error'); }
+  const selected = new Map();
+  let selector;
+  let manageEligible = false;
+
+  function showServer() {
+    networkForm('Import IIS sites', `
+      <p class="text-sm text-slate-600">Use the IIS server name or an IP assigned to the Windows worker.</p>
+      ${field('IIS server', 'server', selector || suggestion, 'required maxlength="253"')}`,
+    'Scan IIS', async ({ server }) => {
+      selector = server.trim();
+      selected.clear();
+      await scan(0);
+    });
+  }
+
+  async function scan(offset) {
+    const page = await waitForJob(await api('POST', '/sites/import/preview', { server: selector, offset }));
+    showSites(page);
+  }
+
+  function showSites(page) {
+    openModal(`<div class="p-6 space-y-4">
+      <h2 class="font-semibold text-lg">Import IIS sites</h2>
+      <p class="text-sm text-slate-600">IIS server: <strong>${escHtml(page.server)}</strong> · ${page.total} sites</p>
+      <form id="iis-import-form" class="space-y-3">
+        <div class="space-y-2">
+          ${page.sites.length ? page.sites.map(site => `<label class="flex gap-2 items-start p-2 rounded-lg border border-slate-200 text-sm">
+            <input type="checkbox" data-site-index="${site.id}" class="mt-1" ${site.registered ? 'disabled' : ''}
+              ${selected.has(site.id) ? 'checked' : ''}>
+            <span class="min-w-0">
+              <strong>${escHtml(site.name)}</strong> · ${escHtml(site.state)}
+              <span class="block text-xs break-all text-slate-600">${escHtml(site.physicalPath || 'Path unavailable')}</span>
+              <span class="block text-xs text-slate-600">${site.registered ? 'Already registered' :
+                site.eligible ? 'Eligible for management' : 'View only · ' + escHtml(site.reason)}</span>
+            </span>
+          </label>`).join('') : '<p class="text-sm text-slate-500">No IIS sites on this page.</p>'}
+        </div>
+        ${navigationButtons(Math.floor(page.offset / page.limit) + 1, Math.ceil(page.total / page.limit), 'iis-page')}
+        ${checkField('Allow management for eligible sites', 'manageEligible', manageEligible)}
+        <p class="text-xs text-slate-600">Import registers sites in DeploymentTool. Existing IIS configuration and files stay in place.</p>
+        <p data-error class="text-sm text-red-700" role="alert"></p>
+        <div class="flex flex-wrap gap-2">
+          <button class="${buttonStyle}" type="submit" id="iis-import-submit"></button>
+          <button class="${secondaryButton}" id="iis-change-server" type="button">Change server</button>
+        </div>
+      </form></div>`);
+    const form = document.getElementById('iis-import-form');
+    const submit = form.querySelector('#iis-import-submit');
+    const error = form.querySelector('[data-error]');
+    function showCount() {
+      submit.textContent = selected.size ? `Import selected (${selected.size})` : 'Import selected';
+      submit.disabled = selected.size === 0;
+    }
+    const byId = new Map(page.sites.map(site => [site.id, site]));
+    form.querySelectorAll('[data-site-index]').forEach(input => input.onchange = () => {
+      const site = byId.get(Number(input.dataset.siteIndex));
+      if (input.checked && selected.size >= 50) {
+        input.checked = false;
+        error.textContent = 'Select at most 50 sites per import.';
+      } else if (input.checked) selected.set(site.id, { id: site.id, revision: site.revision });
+      else selected.delete(site.id);
+      showCount();
+    });
+    form.elements.manageEligible.onchange = () => { manageEligible = form.elements.manageEligible.checked; };
+    form.querySelector('#iis-change-server').onclick = showServer;
+    form.querySelectorAll('[data-iis-page]').forEach(button => button.onclick = async () => {
+      button.disabled = true;
+      try { await scan(page.offset + (button.dataset.iisPage === 'next' ? page.limit : -page.limit)); }
+      catch (err) { error.textContent = err.message; button.disabled = false; }
+    });
+    handleNetworkForm(form, async () => {
+      const result = await waitForJob(await api('POST', '/sites/import', {
+        server: selector, manageEligible, sites: [...selected.values()],
+      }));
+      const rows = result.sites.map(site => [
+        site.name,
+        site.status === 'imported' ? (site.managed ? 'Managed' : 'View only') :
+          site.status === 'alreadyRegistered' ? 'Already registered' : 'Skipped',
+        site.reason || '',
+      ]);
+      openModal(`<div class="p-6 space-y-3">
+        <h2 class="font-semibold text-lg">IIS import results</h2>
+        ${table(['Site', 'Result', 'Details'], rows)}
+        <button type="button" data-action="closeModal" class="${buttonStyle}">Done</button>
+      </div>`);
+      if (state.page === 'sites') sites();
+    });
+    showCount();
+  }
+  showServer();
+}
+
+async function openImportedSite(id) {
+  try {
+    const site = await api('GET', '/sites/' + id);
+    const info = site.iisImport;
+    if (!info) return;
+    openModal(`<div class="p-6 space-y-3">
+      <h2 class="font-semibold text-lg">${escHtml(site.name)}</h2>
+      <p class="text-sm text-slate-600">${escHtml(info.server)} · IIS site ID ${info.siteId} · ${info.readOnly ? 'View only' : 'Managed'}</p>
+      ${info.reason ? `<p class="text-sm">${escHtml(info.reason)}</p>` : ''}
+      ${table(['Physical path', 'Application pool', 'Managed runtime at import'],
+        [[site.physicalPath, site.appPoolName, info.nativeRuntime === '' ? 'No managed code' : info.nativeRuntime || 'Unknown']])}
+      <h3 class="font-semibold text-sm">Bindings at import</h3>
+      ${table(['Protocol', 'Binding', 'Certificate thumbprint'], info.nativeBindings.map(binding =>
+        [binding.protocol, binding.information, binding.certificateThumbprint || '—']))}
+    </div>`);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+async function removeImportedSite(id, name) {
+  if (!confirm(`Remove "${name}" from DeploymentTool inventory?`)) return;
+  try {
+    await waitForJob(await api('DELETE', '/sites/' + id));
+    toast('IIS site registration removed');
+    if (state.page === 'sites') sites();
+  } catch (err) { toast(err.message, 'error'); }
 }

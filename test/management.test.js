@@ -290,4 +290,56 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   assert.equal(JSON.parse(dnsTool.data.result.content[0].text).records[0].type, 'A');
   assert.equal((await request(baseNetwork + '/cloudflare', { token: admin, method: 'DELETE' })).data.connected, false);
 
+
+  process.env.IIS_SITES_ROOT = 'C:\\ManagedSites';
+  process.env.IIS_IMPORT_ROOTS = 'D:\\inetpub';
+  process.env.IIS_PROTECTED_SITES = 'Dashboard';
+  const windows = require('../src/worker/windows');
+  const inventoryBindings = [{ protocol: 'http', information: '*:80:app.example.test' }];
+  const inventorySites = [
+    { id: 12, name: 'App', physicalPath: 'D:\\inetpub\\app', appPoolName: 'AppPool', managedRuntime: '', state: 'Started', bindings: inventoryBindings },
+    { id: 13, name: 'Dashboard', physicalPath: 'D:\\inetpub\\dashboard', appPoolName: 'DashboardPool', managedRuntime: '', state: 'Started', bindings: inventoryBindings },
+    { id: 14, name: 'Existing alias binding', physicalPath: 'C:\\ManagedSites\\alias', appPoolName: 'AliasPool', managedRuntime: 'v4.0',
+      state: 'Stopped', bindings: [{ protocol: 'http', information: '192.0.2.20:81:legacy.example.test' }] },
+    { id: 15, name: 'Changed IIS site', physicalPath: 'D:\\inetpub\\changed', appPoolName: 'ChangedPool', managedRuntime: '', state: 'Started', bindings: inventoryBindings },
+  ];
+  t.mock.method(windows, 'invoke', async (script, payload) => {
+    assert.equal(script, 'iis.ps1');
+    assert.equal(payload.action, 'inventory');
+    assert.ok(payload.roots.includes('D:\\inetpub'));
+    const sites = payload.ids ? inventorySites.filter(item => payload.ids.includes(item.id)) : inventorySites;
+    return { server: 'win-host', total: inventorySites.length, limit: 25, sites };
+  });
+  const importWorker = require('../src/worker/iis-import');
+  const previewPath = '/api/sites/import/preview';
+  assert.equal((await request(previewPath, { token: operator, method: 'POST', body: { server: 'win-host' } })).status, 403);
+  assert.equal((await request(previewPath, { token: admin, method: 'POST', body: { server: 'http://other.test' } })).status, 400);
+  const previewJob = await request(previewPath, { token: admin, method: 'POST', body: { server: 'WIN-HOST' } });
+  assert.equal(previewJob.status, 202);
+  const pendingPreview = await Operation.findById(previewJob.data._id).select('+payload').lean();
+  const inventory = await importWorker.inventory(pendingPreview.payload);
+  assert.equal(inventory.server, 'win-host');
+  assert.deepEqual(inventory.sites.map(item => item.eligible), [true, false, false, true]);
+  inventorySites[3].appPoolName = 'ReplacementPool';
+  const selectedSites = inventory.sites.map(({ id, revision }) => ({ id, revision }));
+  const importJob = await request('/api/sites/import', { token: admin, method: 'POST',
+    body: { server: 'win-host', manageEligible: true, sites: selectedSites },
+  });
+  assert.equal(importJob.status, 202);
+  const importInput = (await Operation.findById(importJob.data._id).select('+payload').lean()).payload;
+  const imported = await importWorker.register(importInput);
+  assert.deepEqual(imported.sites.map(item => [item.status, item.managed]), [
+    ['imported', true], ['imported', false], ['imported', false], ['skipped', undefined],
+  ]);
+  const appSite = await Site.findById(imported.sites[0].id);
+  assert.equal(appSite.iisImport.siteId, 12);
+  assert.equal(appSite.bindings[0].hostname, 'app.example.test');
+  const viewOnly = imported.sites[2].id;
+  assert.equal((await Site.findById(viewOnly)).iisImport.nativeBindings[0].information, '192.0.2.20:81:legacy.example.test');
+  const again = await importWorker.register(importInput);
+  assert.equal(again.sites.filter(item => item.status === 'alreadyRegistered').length, 3);
+  assert.equal((await request('/api/sites/' + viewOnly, { token: admin, method: 'PUT', body: { gitRepo: 'https://example.test/repo.git' } })).status, 409);
+  await require('../src/worker/jobs').runOperation({ kind: 'site.delete', payload: { id: viewOnly } });
+  assert.equal(await Site.findById(viewOnly), null);
+
 });

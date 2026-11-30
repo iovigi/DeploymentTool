@@ -112,6 +112,111 @@ function Assert-PathAvailable($manager, $request) {
     }
 }
 
+function Assert-LocalServer([string]$server) {
+    $name = [Environment]::MachineName
+    if (@('localhost', $name) -contains $server) { return }
+    $network = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+    if ($network.DomainName -and "$($network.HostName).$($network.DomainName)" -eq $server) { return }
+    $target = $null
+    if ([Net.IPAddress]::TryParse($server, [ref]$target)) {
+        if ([Net.IPAddress]::IsLoopback($target)) { return }
+        foreach ($adapter in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            foreach ($address in $adapter.GetIPProperties().UnicastAddresses) {
+                if ($target.Equals($address.Address)) { return }
+            }
+        }
+    }
+    Fail "The selected IIS server does not match this worker ($name)"
+}
+
+function Get-ImportRestriction($website, $application, $directory) {
+    if (!$application -or !$directory) { return 'The IIS site has no root application or virtual directory' }
+    if ($website.Applications.Count -ne 1 -or $application.VirtualDirectories.Count -ne 1) {
+        return 'The site has additional applications or virtual directories'
+    }
+    if ($directory.UserName) { return 'The site uses explicit virtual directory credentials' }
+    return $null
+}
+
+function Read-NativeBindings($website) {
+    foreach ($binding in $website.Bindings) {
+        $value = @{
+            protocol = $binding.Protocol
+            information = $binding.BindingInformation
+        }
+        if ($binding.Protocol -eq 'https') {
+            try {
+                $value.sslFlags = [int]$binding.SslFlags
+                $value.certificateStore = $binding.CertificateStoreName
+                if ($binding.CertificateHash) {
+                    $value.certificateThumbprint = [BitConverter]::ToString($binding.CertificateHash).Replace('-', '')
+                }
+            } catch { }
+        }
+        $value
+    }
+}
+
+function Read-IisInventory($manager, $request) {
+    Assert-LocalServer $request.server
+    $limit = 25
+    $ordered = @($manager.Sites | Sort-Object Name)
+    $selected = if ($request.ids) {
+        @($ordered | Where-Object { $request.ids -contains $_.Id })
+    } else {
+        @($ordered | Select-Object -Skip ([int]$request.offset) -First $limit)
+    }
+    $sites = @(foreach ($website in $selected) {
+        $application = $website.Applications['/']
+        $directory = if ($application) { $application.VirtualDirectories['/'] }
+        $physicalPath = if ($directory) { [Environment]::ExpandEnvironmentVariables($directory.PhysicalPath) } else { '' }
+        $poolName = if ($application) { [string]$application.ApplicationPoolName } else { '' }
+        $pool = if ($poolName) { $manager.ApplicationPools[$poolName] }
+        $restriction = Get-ImportRestriction $website $application $directory
+        if (!$restriction -and !$pool) { $restriction = 'The IIS application pool could not be found' }
+        if (!$restriction -and $physicalPath -match '^[a-zA-Z]:\') {
+            try {
+                $physicalPath = [IO.Path]::GetFullPath($physicalPath).TrimEnd('\')
+                $parent = [IO.Path]::GetDirectoryName($physicalPath)
+                if ($request.roots -contains $parent) {
+                    Assert-PlainDirectory $physicalPath $false
+                    if (![IO.Directory]::Exists($physicalPath)) { Fail 'The site directory is missing or inaccessible' }
+                    $ownership = @{ name = $website.Name; physicalPath = $physicalPath; appPoolName = $poolName }
+                    Assert-Ownership $manager $website $pool $ownership
+                    Assert-PathAvailable $manager $ownership
+                }
+            } catch {
+                $restriction = $_.Exception.Message
+                if ($restriction.StartsWith('DT_ERROR:')) { $restriction = $restriction.Substring(9) }
+                else { $restriction = 'The site path or pool could not be validated' }
+            }
+        }
+        $state = try { $website.State.ToString() } catch { 'Unknown' }
+        @{
+            id = $website.Id; name = $website.Name; physicalPath = $physicalPath; appPoolName = $poolName
+            managedRuntime = if ($pool) { $pool.ManagedRuntimeVersion } else { $null }
+            state = $state; restriction = $restriction; bindings = @(Read-NativeBindings $website)
+        }
+    })
+    @{ server = [Environment]::MachineName.ToLowerInvariant(); total = $ordered.Count; limit = $limit; sites = $sites }
+}
+
+function Assert-ImportedConfiguration($website, $request) {
+    if ($website.Id -ne $request.importedSiteId) { Fail 'The imported IIS site was replaced. Scan and register it again.' }
+    $application = $website.Applications['/']
+    $reason = Get-ImportRestriction $website $application ($application.VirtualDirectories['/'])
+    if ($reason) { Fail $reason }
+    $bindings = @(Read-NativeBindings $website)
+    if ($bindings.Count -lt 1 -or $bindings.Count -gt 10) { Fail 'The imported IIS bindings changed outside DeploymentTool' }
+    foreach ($binding in $bindings) {
+        if ($binding.information -notmatch '^\*:\d+:.*$' -or $binding.protocol -notin 'http','https' -or
+            ($binding.protocol -eq 'https' -and ($binding.sslFlags -ne 1 -or
+                $binding.certificateStore -ne 'My' -or !$binding.certificateThumbprint))) {
+            Fail 'The imported IIS site has bindings that must be managed directly in IIS'
+        }
+    }
+}
+
 function Protect-GitMetadata($manager, $siteName) {
     $section = $manager.GetApplicationHostConfiguration().GetSection('system.webServer/security/requestFiltering', $siteName)
     $segments = $section.GetCollection('hiddenSegments')
@@ -156,6 +261,11 @@ try {
 
     $null = Add-Type -Path "$env:SystemRoot\System32\inetsrv\Microsoft.Web.Administration.dll"
     $manager = [Microsoft.Web.Administration.ServerManager]::new()
+    if ($request.action -eq 'inventory') {
+        Read-IisInventory $manager $request | ConvertTo-Json -Depth 6 -Compress
+        exit 0
+    }
+    if ($request.importedServer) { Assert-LocalServer $request.importedServer }
     $website = $manager.Sites[$request.name]
     $pool = $manager.ApplicationPools[$request.appPoolName]
     $path = [IO.Path]::GetFullPath($request.physicalPath)
@@ -179,6 +289,7 @@ try {
         # No worker-owned IIS objects were created, or a previous attempt removed them.
     } else {
         Assert-Ownership $manager $website $pool $request
+        if ($request.importedServer) { Assert-ImportedConfiguration $website $request }
         if ($request.action -ne 'delete') { Assert-PathAvailable $manager $request }
         switch ($request.action) {
             'provision' {

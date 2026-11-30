@@ -22,7 +22,11 @@ async function create(req, res) {
 function siteAction(kind) {
   return async (req, res) => {
     const { id } = service.siteId.parse(req.params);
-    if (!await Site.exists({ _id: id })) return res.status(404).json({ error: 'Site not found' });
+    const site = await Site.findById(id).select('iisImport.readOnly');
+    if (!site) return res.status(404).json({ error: 'Site not found' });
+    if (site.iisImport?.readOnly && kind !== 'site.delete') {
+      return res.status(409).json({ error: 'This imported site is registered for inventory only' });
+    }
     res.status(202).json(await service.enqueue(kind, { ...req.body, id }, req.user));
   };
 }
