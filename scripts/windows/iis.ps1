@@ -176,7 +176,7 @@ function Read-IisInventory($manager, $request) {
         $pool = if ($poolName) { $manager.ApplicationPools[$poolName] }
         $restriction = Get-ImportRestriction $website $application $directory
         if (!$restriction -and !$pool) { $restriction = 'The IIS application pool could not be found' }
-        if (!$restriction -and $physicalPath -match '^[a-zA-Z]:\') {
+        if (!$restriction -and $physicalPath -match '^[a-zA-Z]:\\') {
             try {
                 $physicalPath = [IO.Path]::GetFullPath($physicalPath).TrimEnd('\')
                 $parent = [IO.Path]::GetDirectoryName($physicalPath)
