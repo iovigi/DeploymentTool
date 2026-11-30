@@ -123,7 +123,7 @@ try {
     Write-Host 'Scanning this IIS server and checking the existing site ID and bindings'
     $inventory = Invoke-Helper 'iis.ps1' @{
         action = 'inventory'; server = '127.0.0.1'; roots = @($root); offset = 0
-    }
+    } @('-ShowDiagnostic')
     $discovered = $inventory.sites | Where-Object name -eq $site.name
     if ($inventory.server -ne [Environment]::MachineName -or !$discovered -or $discovered.restriction -or
         $discovered.physicalPath -ne $site.physicalPath -or $discovered.appPoolName -ne $site.appPoolName -or
@@ -132,9 +132,9 @@ try {
     }
     $target = Invoke-Helper 'iis.ps1' @{
         action = 'inventory'; server = $inventory.server; roots = @($root); ids = @($discovered.id)
-    }
+    } @('-ShowDiagnostic')
     if ($target.sites.Count -ne 1 -or $target.sites[0].id -ne $discovered.id) { throw 'IIS site ID selection failed' }
-    $null = Invoke-Helper 'iis.ps1' ($addition + @{ importedServer = $inventory.server; importedSiteId = $discovered.id })
+    $null = Invoke-Helper 'iis.ps1' ($addition + @{ importedServer = $inventory.server; importedSiteId = $discovered.id }) @('-ShowDiagnostic')
     $rejected = $false
     try {
         $null = Invoke-Helper 'iis.ps1' @{ action = 'inventory'; server = '192.0.2.254'; roots = @($root) }

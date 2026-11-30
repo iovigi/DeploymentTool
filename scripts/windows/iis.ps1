@@ -1,3 +1,4 @@
+param([switch]$ShowDiagnostic)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ProgressPreference = 'SilentlyContinue'
@@ -115,9 +116,7 @@ function Assert-PathAvailable($manager, $request) {
 function Assert-LocalServer([string]$server) {
     $name = [Environment]::MachineName
     if (@('localhost', $name) -contains $server) { return }
-    $network = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
-    if ($network.DomainName -and "$($network.HostName).$($network.DomainName)" -eq $server) { return }
-    $target = $null
+    [Net.IPAddress]$target = $null
     if ([Net.IPAddress]::TryParse($server, [ref]$target)) {
         if ([Net.IPAddress]::IsLoopback($target)) { return }
         foreach ($adapter in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
@@ -125,6 +124,9 @@ function Assert-LocalServer([string]$server) {
                 if ($target.Equals($address.Address)) { return }
             }
         }
+    } elseif ($server.Contains('.')) {
+        $network = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        if ($network.DomainName -and "$($network.HostName).$($network.DomainName)" -eq $server) { return }
     }
     Fail "The selected IIS server does not match this worker ($name)"
 }
@@ -354,6 +356,7 @@ try {
     '{"ok":true}'
 } catch {
     $message = $_.Exception.Message
+    if ($ShowDiagnostic) { [Console]::Error.WriteLine(('{0} at {1}' -f $message, $_.ScriptStackTrace)) }
     if ($message.StartsWith('DT_ERROR:')) { [Console]::Error.WriteLine($message) }
     else { [Console]::Error.WriteLine('DT_ERROR:IIS configuration failed. Check binding conflicts, prerequisites and IIS permissions locally.') }
     exit 1
