@@ -46,30 +46,27 @@ try {
         Fail 'Task action, identity, execution limit or current state does not match the local policy'
     }
 
-    Trace-Stage 'Connecting to Task Scheduler'
-    $scheduler = New-Object -ComObject 'Schedule.Service'
-    $scheduler.Connect()
-    $registered = $scheduler.GetFolder('\').GetTask($taskName)
-    $previousRun = $registered.LastRunTime
+    Trace-Stage 'Reading the previous Task Scheduler run'
+    $previousRun = (Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName).LastRunTime
     if ($previousRun -ge (Get-Date).AddSeconds(-1)) { Start-Sleep -Seconds 1 }
     $started = Get-Date
     Trace-Stage 'Requesting an on-demand task run'
-    $instance = $registered.Run($null)
-    if (!$instance) { Fail 'Task Scheduler did not start the approved task' }
+    Start-ScheduledTask -TaskPath '\' -TaskName $taskName
     Trace-Stage 'Waiting for the task result'
-    $until = (Get-Date).AddSeconds(55)
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 500
-        try { $instance.Refresh(); $state = [int]$instance.State } catch { $state = 0 }
-        if ($state -notin 2,4 -and $registered.LastRunTime -gt $previousRun -and
-            $registered.LastRunTime -ge $started.AddSeconds(-1) -and $registered.LastTaskResult -ne 267009) {
-            $code = $registered.LastTaskResult
+        $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName
+        if ($info.LastRunTime -gt $previousRun -and $info.LastRunTime -ge $started.AddSeconds(-1) -and
+            $info.LastTaskResult -ne 267009 -and (Get-ScheduledTask -TaskPath '\' -TaskName $taskName).State -eq 'Ready') {
+            $code = $info.LastTaskResult
+            Trace-Stage "Task Scheduler reported completion with result $code"
             if ($code -ne 0) { Fail "Approved task failed with Task Scheduler result $code" }
             @{ hash = $hash; exitCode = 0 } | ConvertTo-Json -Compress
             exit 0
         }
-    } while ((Get-Date) -lt $until)
-    try { $instance.Stop() } catch {}
+    } while ($elapsed.Elapsed.TotalSeconds -lt 55)
+    try { Stop-ScheduledTask -TaskPath '\' -TaskName $taskName } catch {}
     Fail 'Approved task exceeded its execution deadline'
 } catch {
     $message = $_.Exception.Message

@@ -10,6 +10,25 @@ function Invoke-Helper($script, $request, [string[]]$arguments = @()) {
     return $output | ConvertFrom-Json
 }
 
+function Invoke-ApprovedFixture($root, $request) {
+    $inputPath = Join-Path $root 'run-input.json'
+    $outputPath = Join-Path $root 'run-output.json'
+    $diagnosticPath = Join-Path $root 'run-diagnostics.log'
+    $request | ConvertTo-Json -Compress | Set-Content -LiteralPath $inputPath -Encoding ASCII
+    $scriptPath = Join-Path $scripts 'run-approved.ps1'
+    $child = Start-Process -FilePath $powershell -ArgumentList "-NoProfile -NonInteractive -File `"$scriptPath`" -ShowDiagnostic" `
+        -RedirectStandardInput $inputPath -RedirectStandardOutput $outputPath -RedirectStandardError $diagnosticPath -PassThru
+    try {
+        $null = $child.Handle
+        $finished = $child.WaitForExit(75000)
+        if (!$finished) { $child.Kill(); $null = $child.WaitForExit(5000) }
+        Get-Content -LiteralPath $diagnosticPath | ForEach-Object { Write-Host $_ }
+        if (!$finished) { throw 'run-approved.ps1 exceeded the worker deadline (75 seconds)' }
+        if ($child.ExitCode -ne 0) { throw "run-approved.ps1 failed with code $($child.ExitCode)" }
+        return Get-Content -LiteralPath $outputPath -Raw | ConvertFrom-Json
+    } finally { $child.Dispose() }
+}
+
 function Assert-Http($hostname, $port, $scheme) {
     $arguments = @('--silent', '--noproxy', '*', '--insecure', '--max-time', '2',
         '--resolve', "${hostname}:${port}:127.0.0.1", '--output', 'NUL', '--write-out', '%{http_code}',
@@ -68,8 +87,8 @@ exit 0
         Write-Host 'Registering the task with protected permissions'
         $hash = & (Join-Path $scripts 'approve-script.ps1') @approval
         Write-Host 'Starting and waiting for the registered task'
-        $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs } @('-ShowDiagnostic')
-        if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
+        $result = Invoke-ApprovedFixture $root @{ hash = $hash; directory = $root; runAs = $runAs }
+        if ($result.hash -cne $hash -or $result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
     } finally {
         Write-Host 'Cleaning up the local task fixture'
         if ($hash) { Unregister-ScheduledTask -TaskName "DeploymentTool-$hash" -Confirm:$false -ErrorAction SilentlyContinue }
