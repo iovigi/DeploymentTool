@@ -1,4 +1,6 @@
-require('dotenv').config();
+// The service configuration points DOTENV_CONFIG_PATH at the worker's own protected file.
+// dotenv only reads that variable through `dotenv/config`, so pass it explicitly here.
+require('dotenv').config(process.env.DOTENV_CONFIG_PATH ? { path: process.env.DOTENV_CONFIG_PATH } : undefined);
 const mongoose = require('mongoose');
 const net = require('node:net');
 const path = require('node:path');
