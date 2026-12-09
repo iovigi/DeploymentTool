@@ -28,6 +28,8 @@ flowchart LR
 
 ## Set up the dashboard and worker
 
+For a first installation, an upgrade, or a rollback on Windows Server, follow the [deployment runbook for Claude Code](deploy.md).
+
 1. Install dependencies with `npm ci --omit=dev`. Create the IIS dashboard site at the checkout and set its pool to **No Managed Code**. Use a standard IIS application pool identity with read access to the checkout and dashboard environment file. Put the checkout, worker configuration and approval directory outside the managed sites root. Grant write access to worker code and configuration only to trusted local administrators.
 2. Copy `.env.example` to `.env` for the dashboard. Configure `MONGODB_URI`, `JWT_SECRET` and `VAULT_KEY`. Use `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` separately for each key. Store a backup of the Vault key separately from MongoDB. Use the same Vault key in the dashboard and worker.
 3. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` for `npm run init-admin` to create the first super administrator. Remove the bootstrap password from the environment file after creating the account. On an upgrade, rotate any previous default password and replace the sample JWT secret.
