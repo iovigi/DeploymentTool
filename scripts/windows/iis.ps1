@@ -180,7 +180,7 @@ function Read-IisInventory($manager, $request) {
             try {
                 $physicalPath = [IO.Path]::GetFullPath($physicalPath).TrimEnd('\')
                 $parent = [IO.Path]::GetDirectoryName($physicalPath)
-                if ($request.roots -contains $parent) {
+                if ($request.anyPath -or $request.roots -contains $parent) {
                     Assert-PlainDirectory $physicalPath $false
                     if (![IO.Directory]::Exists($physicalPath)) { Fail 'The site directory is missing or inaccessible' }
                     $ownership = @{ name = $website.Name; physicalPath = $physicalPath; appPoolName = $poolName }

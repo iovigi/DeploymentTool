@@ -27,7 +27,7 @@ function configuration(site, action, extra = {}) {
   }
   return {
     ...proposed, action, ...extra, appPoolName: site.appPoolName,
-    ...sitePath(site.physicalPath, site.iisImport?.server ? importRoots() : [root()]),
+    ...sitePath(site.physicalPath, site.iisImport?.server ? importRoots(site.physicalPath) : [root()]),
     ...(site.iisImport?.server && { importedServer: site.iisImport.server, importedSiteId: site.iisImport.siteId }),
   };
 }

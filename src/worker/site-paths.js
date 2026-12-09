@@ -9,10 +9,33 @@ function isProtected(name, pool) {
     csv('IIS_PROTECTED_POOLS').includes(pool.toLowerCase());
 }
 
-function importRoots() {
+const importAnyPath = () => process.env.IIS_IMPORT_ANY_PATH === 'true';
+
+// Operating system and program folders never become a site root, even with IIS_IMPORT_ANY_PATH.
+function systemFolders() {
+  const env = process.env;
+  return [
+    env.SystemRoot || 'C:\\Windows', env.ProgramFiles || 'C:\\Program Files',
+    env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env.ProgramData || 'C:\\ProgramData',
+  ].map(value => path.resolve(value).toLowerCase());
+}
+
+function isSystemFolder(value) {
+  const folder = path.resolve(value).toLowerCase();
+  return systemFolders().some(system => folder === system || folder.startsWith(system + '\\'));
+}
+
+// With IIS_IMPORT_ANY_PATH=true, an existing IIS site may stay wherever IIS already serves it from:
+// its own parent folder counts as an import root. The path comes from IIS and is fixed after import,
+// so dashboard users still cannot choose a folder. New sites are always created under IIS_SITES_ROOT.
+function importRoots(existingPath) {
   const paths = (process.env.IIS_IMPORT_ROOTS || '').split(';').map(value => value.trim()).filter(Boolean);
-  return [root(), ...paths.filter(value => /^[a-z]:\\/i.test(value)).map(value => path.resolve(value))]
-    .filter(value => path.parse(value).root !== value);
+  const roots = [root(), ...paths.filter(value => /^[a-z]:\\/i.test(value)).map(value => path.resolve(value))];
+  if (importAnyPath() && typeof existingPath === 'string' && /^[a-z]:\\/i.test(existingPath)) {
+    const parent = path.dirname(path.normalize(existingPath).replace(/\\+$/, ''));
+    if (!isSystemFolder(parent)) roots.push(parent);
+  }
+  return roots.filter(value => path.parse(value).root !== value);
 }
 
 function sitePath(value, roots = [root()]) {
@@ -31,4 +54,4 @@ function sitePath(value, roots = [root()]) {
   return { physicalPath: result, siteRoot: parent };
 }
 
-module.exports = { csv, root, escapeRegex, isProtected, importRoots, sitePath };
+module.exports = { csv, root, escapeRegex, isProtected, importAnyPath, importRoots, sitePath };

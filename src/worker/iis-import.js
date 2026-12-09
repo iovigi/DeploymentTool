@@ -2,7 +2,7 @@ const { createHash } = require('node:crypto');
 const Site = require('../models/Site');
 const { siteCreate } = require('../services/management.service');
 const { invoke } = require('./windows');
-const { escapeRegex, importRoots, isProtected, sitePath } = require('./site-paths');
+const { escapeRegex, importAnyPath, importRoots, isProtected, sitePath } = require('./site-paths');
 
 const runtimes = { '': 'unmanaged', 'v4.0': 'net-v4', 'v2.0': 'net-v2' };
 
@@ -10,7 +10,7 @@ function assess(site) {
   if (isProtected(site.name, site.appPoolName)) return { reason: 'Protected IIS site or pool' };
   if (site.restriction) return { reason: site.restriction };
   let location;
-  try { location = sitePath(site.physicalPath, importRoots()); }
+  try { location = sitePath(site.physicalPath, importRoots(site.physicalPath)); }
   catch { return { reason: 'Physical path is outside the allowed site roots or uses an unsupported directory name' }; }
 
   const runtime = runtimes[site.managedRuntime];
@@ -49,7 +49,8 @@ function describe(site) {
 }
 
 function scan(server, options) {
-  return invoke('iis.ps1', { action: 'inventory', server, roots: importRoots(), ...options });
+  // anyPath asks the scan to validate every site folder, not only those under the listed roots.
+  return invoke('iis.ps1', { action: 'inventory', server, roots: importRoots(), anyPath: importAnyPath(), ...options });
 }
 
 async function existingSite(server, site) {
