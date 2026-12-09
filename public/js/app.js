@@ -95,7 +95,10 @@ function showApp() {
   document.getElementById('sidebar-role').textContent = roleLabels[state.user.role] || state.user.role;
   document.getElementById('sidebar-initial').textContent = [...state.user.username][0]?.toUpperCase() || '?';
   document.querySelectorAll('.superadmin-only').forEach(el => el.classList.toggle('hidden', !superAdmin()));
-  navigate('dashboard');
+  if (superAdmin() && cloudflareReturn) {
+    navigate('dnsPage');
+    finishCloudflareSignIn();
+  } else navigate('dashboard');
 }
 
 function showLogin(message = '') {

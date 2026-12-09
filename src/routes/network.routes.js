@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { authenticate, requireSuperAdmin } = require('../middleware/auth');
 const { enqueue } = require('../services/management.service');
 const cloudflare = require('../services/cloudflare.service');
+const cloudflareOAuth = require('../services/cloudflare-oauth.service');
 
 router.use(authenticate, requireSuperAdmin);
 function queue(kind, payload = req => req.body) {
@@ -17,6 +18,14 @@ router.put('/hosts', queue('hosts.save'));
 router.post('/iis/bind', queue('site.bind'));
 
 router.get('/cloudflare', async (req, res) => res.json(await cloudflare.status()));
+router.post('/cloudflare/oauth/start', async (req, res) => {
+  if (req.authType !== 'browser') return res.status(403).json({ error: 'Start Cloudflare sign-in from the dashboard' });
+  res.json(await cloudflareOAuth.start(req.user));
+});
+router.post('/cloudflare/oauth/complete', async (req, res) => {
+  if (req.authType !== 'browser') return res.status(403).json({ error: 'Complete Cloudflare sign-in from the dashboard' });
+  res.json(await cloudflare.completeOAuth(req.body, req.user));
+});
 router.put('/cloudflare', async (req, res) => res.json(await cloudflare.connect(req.body)));
 router.delete('/cloudflare', async (req, res) => res.json(await cloudflare.disconnect()));
 router.get('/cloudflare/zones', async (req, res) => res.json(await cloudflare.zones(req.query)));

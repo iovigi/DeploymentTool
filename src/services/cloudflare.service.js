@@ -1,6 +1,9 @@
 const { z } = require('zod');
 const { isIP } = require('node:net');
+const { setTimeout: delay } = require('node:timers/promises');
 const Connection = require('../models/CloudflareConnection');
+const Authorization = require('../models/CloudflareAuthorization');
+const oauth = require('./cloudflare-oauth.service');
 const { seal, open } = require('./vault.service');
 const { domain, ip } = require('./network.validation');
 
@@ -58,9 +61,11 @@ function createClient(token, send = fetch) {
 }
 
 async function status() {
-  const value = await Connection.findById('primary').select('updatedAt').lean();
+  const value = await Connection.findById('primary').select('mode updatedAt').lean();
   return {
     connected: Boolean(value),
+    mode: value && (value.mode || 'token'),
+    oauthAvailable: Boolean(oauth.callbackUri()),
     updatedAt: value?.updatedAt,
     publicIp: ip.safeParse(process.env.PUBLIC_SERVER_IP).data || '',
   };
@@ -70,21 +75,65 @@ async function connect(input) {
   const { token } = tokenInput.parse(input);
   const visible = await createClient(token)('GET', '/zones?page=1&per_page=5');
   if (!visible.items?.length) throw error(400, 'The token has no visible zones. Grant Zone Read and DNS Edit for the intended zones.');
-  await Connection.updateOne({ _id: 'primary' }, { $set: {
-    encrypted: seal(token, 'cloudflare-primary', 'provider-token'),
-  } }, { upsert: true });
+  return saveConnection('token', seal(token, 'cloudflare-primary', 'provider-token'));
+}
+
+function sealGrant(grant) {
+  return seal(JSON.stringify(grant), 'cloudflare-primary', 'oauth-grant');
+}
+
+async function saveConnection(mode, encrypted) {
+  await Connection.updateOne({ _id: 'primary' },
+    { $set: { mode, encrypted }, $unset: { refreshUntil: 1 } }, { upsert: true });
   return status();
 }
 
+async function completeOAuth(input, user) {
+  const grant = await oauth.complete(input, user);
+  const visible = await oauth.createClient(grant.accessToken)('GET', '/zones?page=1&per_page=5');
+  if (!visible.items?.length) throw error(400, 'No Cloudflare zones are available with these permissions');
+  return saveConnection('oauth', sealGrant(grant));
+}
+
 async function disconnect() {
+  await Authorization.deleteMany({});
   await Connection.deleteOne({ _id: 'primary' });
   return status();
 }
 
+async function refreshGrant(connection, grant) {
+  const refreshUntil = new Date(Date.now() + 15000);
+  const match = { _id: connection._id, mode: 'oauth', encrypted: connection.encrypted };
+  const lease = await Connection.updateOne({
+    ...match, $or: [{ refreshUntil: { $exists: false } }, { refreshUntil: { $lte: new Date() } }],
+  }, { $set: { refreshUntil } }, { timestamps: false });
+  if (!lease.modifiedCount) return null;
+  const owner = { ...match, refreshUntil };
+  try {
+    const refreshed = await oauth.refresh(grant);
+    const stored = await Connection.updateOne(owner, {
+      $set: { encrypted: sealGrant(refreshed) }, $unset: { refreshUntil: 1 },
+    }, { timestamps: false });
+    return stored.modifiedCount ? refreshed : null;
+  } finally {
+    await Connection.updateOne(owner, { $unset: { refreshUntil: 1 } }, { timestamps: false });
+  }
+}
+
 async function client() {
-  const connection = await Connection.findById('primary').select('+encrypted').lean();
-  if (!connection) throw error(409, 'Connect Cloudflare first');
-  return createClient(open({ ...connection, name: 'cloudflare-primary', kind: 'provider-token' }));
+  const deadline = Date.now() + 16000;
+  do {
+    const connection = await Connection.findById('primary').select('+encrypted').lean();
+    if (!connection) throw error(409, 'Connect Cloudflare first');
+    const data = { ...connection, name: 'cloudflare-primary' };
+    if (connection.mode !== 'oauth') return createClient(open({ ...data, kind: 'provider-token' }));
+    const grant = JSON.parse(open({ ...data, kind: 'oauth-grant' }));
+    if (grant.expiresAt > Date.now() + 30000) return oauth.createClient(grant.accessToken);
+    const refreshed = await refreshGrant(connection, grant);
+    if (refreshed) return oauth.createClient(refreshed.accessToken);
+    await delay(150);
+  } while (Date.now() < deadline);
+  throw error(503, 'Cloudflare is refreshing the connection. Try again shortly.');
 }
 
 function query(input, records) {
@@ -171,4 +220,4 @@ function preview(input) {
   };
 }
 
-module.exports = { status, connect, disconnect, zones, records, create, update, remove, preview, createClient, zone, recordId, recordFields, recordPatch, presetFields, pagination };
+module.exports = { status, connect, completeOAuth, disconnect, zones, records, create, update, remove, preview, createClient, zone, recordId, recordFields, recordPatch, presetFields, pagination };

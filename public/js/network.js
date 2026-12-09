@@ -62,11 +62,31 @@ function navigationButtons(page, pages, prefix) {
   </div>`;
 }
 
-function connectCloudflare(reload) {
-  networkForm('Connect Cloudflare',
+let cloudflareReturn;
+const cloudflareQuery = new URLSearchParams(location.search);
+if (cloudflareQuery.get('cloudflare') === 'oauth') {
+  cloudflareReturn = cloudflareQuery;
+  history.replaceState(null, '', location.pathname);
+}
+
+async function finishCloudflareSignIn() {
+  const params = cloudflareReturn;
+  cloudflareReturn = null;
+  if (params.has('error')) return toast('Cloudflare sign-in was cancelled or declined.', 'error');
+  try {
+    await api('POST', '/network/cloudflare/oauth/complete', {
+      state: params.get('state'), code: params.get('code'), iss: params.get('iss') || undefined,
+    });
+    toast('Cloudflare connected');
+    if (state.page === 'dnsPage') dnsPage();
+  } catch (error) { toast(error.message, 'error'); }
+}
+
+function connectCloudflareToken(reload) {
+  networkForm('Connect with an API token',
     `<p class="text-sm text-slate-600">Use an API token with Zone Read and DNS Edit on the zones you want to manage.</p>
      ${field('Cloudflare API token', 'token', '', 'type="password" autocomplete="off" required')}`,
-    'Connect Cloudflare', async values => {
+    'Connect with token', async values => {
       await api('PUT', '/network/cloudflare', values);
       closeModal();
       reload();
@@ -86,13 +106,26 @@ async function dnsPage() {
 
   layout.innerHTML = `<section class="${panelStyle} flex flex-wrap gap-3 items-center">
       <div class="grow"><h2 class="font-semibold">Cloudflare</h2><p class="text-sm text-slate-500">${status.connected ?
-        'Connected' : 'Connect an API token to manage DNS zones.'}</p></div>
-      <button id="cloudflare-connect" class="${buttonStyle}">${status.connected ? 'Replace API token' : 'Connect Cloudflare'}</button>
+        (status.mode === 'oauth' ? 'Connected with Cloudflare sign-in' : 'Connected with an API token') :
+        (status.oauthAvailable ? 'Sign in to Cloudflare to manage DNS zones.' : 'Set PUBLIC_ORIGIN to the dashboard HTTPS origin to enable Cloudflare sign-in.')}</p></div>
+      ${status.oauthAvailable ? `<button id="cloudflare-connect" class="${buttonStyle}">${status.connected ? 'Reconnect with Cloudflare' : 'Connect Cloudflare'}</button>` : ''}
+      <button id="cloudflare-token" class="${secondaryButton}">Use API token</button>
       ${status.connected ? `<button id="cloudflare-disconnect" class="${secondaryButton}">Disconnect</button>` : ''}
     </section>
     <section id="cloudflare-zones" class="${panelStyle}" hidden></section>
     <section id="cloudflare-records" class="${panelStyle}" hidden></section>`;
-  layout.querySelector('#cloudflare-connect').onclick = () => connectCloudflare(dnsPage);
+  const connectButton = layout.querySelector('#cloudflare-connect');
+  if (connectButton) connectButton.onclick = async () => {
+    connectButton.disabled = true;
+    try {
+      const { authorizationUrl } = await api('POST', '/network/cloudflare/oauth/start');
+      location.assign(authorizationUrl);
+    } catch (error) {
+      connectButton.disabled = false;
+      toast(error.message, 'error');
+    }
+  };
+  layout.querySelector('#cloudflare-token').onclick = () => connectCloudflareToken(dnsPage);
   if (!status.connected) return;
   layout.querySelector('#cloudflare-disconnect').onclick = async () => {
     if (!confirm('Disconnect DeploymentTool from Cloudflare?')) return;

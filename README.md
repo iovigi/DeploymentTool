@@ -129,7 +129,7 @@ Example trigger payload for `PUT /api/sites/:id/github`:
 
 ## Cloudflare DNS and IIS hostnames
 
-1. Open **DNS → Connect Cloudflare** and supply an API token scoped to the intended zones with **Zone Read** and **DNS Edit**. DeploymentTool verifies that the token can list zones and encrypts it with the dashboard's `VAULT_KEY`.
+1. Set `PUBLIC_ORIGIN` to the dashboard's exact HTTPS origin. As a super administrator, open **DNS → Connect Cloudflare**, sign in on Cloudflare, and approve the requested Zone Read and DNS permissions for the appropriate account. DeploymentTool uses OAuth through the [official Cloudflare API MCP server](https://github.com/cloudflare/mcp). It encrypts the access and refresh tokens with `VAULT_KEY` and refreshes the connection as needed. If Cloudflare revokes or expires access, choose **Reconnect with Cloudflare**. **Use API token** is available for a manually issued token scoped to the intended zones. **Disconnect** removes the saved connection from DeploymentTool.
 2. Select a zone. Add, edit and delete records with the normal name, type, content, TTL, priority and proxy fields. Use **Advanced fields** for record-specific `data` such as SRV, CAA or HTTPS/SVCB fields, plus optional `settings`, `tags` and `comment`. Available record types and constraints come from Cloudflare.
 3. Use **IIS / SMTP setup → IIS website** to preview an A or AAAA record with the server's public address. Save the draft to Cloudflare and choose **Add IIS binding** to queue the hostname on an existing managed site. The two actions have separate results. Adding a hostname preserves existing IIS bindings. For HTTPS, provide the thumbprint of a matching certificate in `LocalMachine\My`. For a proxied HTTPS site, use Cloudflare **Full (strict)**.
 4. Behind NAT, direct TCP 80 and 443 to the Windows IIS machine. The public DNS address can differ from the interface address used by IIS. The worker adds an IIS hostname binding on all available local addresses, with SNI for HTTPS.
@@ -193,6 +193,7 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | GET / PUT / DELETE | `/api/scripts/:id` | Super admin. Read, update or delete a template. |
 | POST | `/api/scripts/run` | Super admin. Queue `{ "type": "powershell", "content": "..." }`. |
 | GET / PUT / DELETE | `/api/network/cloudflare` | Super admin. Read connection status, connect with `{ "token": "..." }` or disconnect. |
+| POST | `/api/network/cloudflare/oauth/start`, `/api/network/cloudflare/oauth/complete` | Super admin browser session. Start Cloudflare sign-in and finish the OAuth callback. |
 | GET | `/api/network/cloudflare/zones` | Super admin. List accessible zones. |
 | GET / POST | `/api/network/cloudflare/zones/:zoneId/records` | Super admin. List or create records. |
 | PATCH / DELETE | `/api/network/cloudflare/zones/:zoneId/records/:recordId` | Super admin. Update or delete a DNS record. |
