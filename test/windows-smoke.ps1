@@ -68,7 +68,7 @@ exit 0
         Write-Host 'Registering the task with protected permissions'
         $hash = & (Join-Path $scripts 'approve-script.ps1') @approval
         Write-Host 'Starting and waiting for the registered task'
-        $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs }
+        $result = Invoke-Helper 'run-approved.ps1' @{ hash = $hash; directory = $root; runAs = $runAs } @('-ShowDiagnostic')
         if ($result.exitCode -ne 0) { throw 'Approved fixture task did not succeed' }
     } finally {
         Write-Host 'Cleaning up the local task fixture'

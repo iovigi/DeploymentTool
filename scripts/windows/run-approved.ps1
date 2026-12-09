@@ -1,9 +1,15 @@
+param([switch]$ShowDiagnostic)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Fail([string]$message) { throw "DT_ERROR:$message" }
+function Trace-Stage([string]$message) {
+    if ($ShowDiagnostic) { [Console]::Error.WriteLine($message) }
+}
 
 try {
-    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    Trace-Stage 'Reading the approved task request'
+    $request = [Console]::In.ReadLine() | ConvertFrom-Json
+    Trace-Stage 'Checking the approved file and its parent directories'
     if ($request.hash -cnotmatch '^[0-9a-f]{64}$') { Fail 'Invalid script hash' }
     $directory = (Resolve-Path -LiteralPath $request.directory).Path
     $file = Join-Path $directory ($request.hash + '.ps1')
@@ -18,6 +24,7 @@ try {
     finally { $sha.Dispose() }
     if ($hash -cne $request.hash) { Fail 'Approved script file has changed' }
 
+    Trace-Stage 'Checking the local account and scheduled task policy'
     $account = [Security.Principal.NTAccount]::new($request.runAs)
     $sid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
     $localUser = Get-LocalUser -SID $sid
@@ -39,14 +46,17 @@ try {
         Fail 'Task action, identity, execution limit or current state does not match the local policy'
     }
 
+    Trace-Stage 'Connecting to Task Scheduler'
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
     $registered = $scheduler.GetFolder('\').GetTask($taskName)
     $previousRun = $registered.LastRunTime
     if ($previousRun -ge (Get-Date).AddSeconds(-1)) { Start-Sleep -Seconds 1 }
     $started = Get-Date
+    Trace-Stage 'Requesting an on-demand task run'
     $instance = $registered.Run($null)
     if (!$instance) { Fail 'Task Scheduler did not start the approved task' }
+    Trace-Stage 'Waiting for the task result'
     $until = (Get-Date).AddSeconds(55)
     do {
         Start-Sleep -Milliseconds 500
@@ -63,6 +73,7 @@ try {
     Fail 'Approved task exceeded its execution deadline'
 } catch {
     $message = $_.Exception.Message
+    Trace-Stage ('{0} at {1}' -f $message, $_.ScriptStackTrace)
     if ($message.StartsWith('DT_ERROR:')) { [Console]::Error.WriteLine($message) }
     else { [Console]::Error.WriteLine('DT_ERROR:Approved script could not run. Check Task Scheduler and the approval directory locally.') }
     exit 1
