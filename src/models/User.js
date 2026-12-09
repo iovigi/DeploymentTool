@@ -6,14 +6,16 @@ const userSchema = new mongoose.Schema(
     username: { type: String, required: true, unique: true, trim: true },
     password: { type: String, required: true, select: false },
     authVersion: { type: Number, default: 0, select: false },
-    role: { type: String, enum: ['admin', 'operator'], default: 'operator' },
+    role: { type: String, enum: ['superadmin', 'admin', 'operator', 'viewer'], default: 'operator' },
+    allProjects: { type: Boolean, default: false },
+    projectIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Site' }],
     active: { type: Boolean, default: true },
   },
   { timestamps: true, optimisticConcurrency: true }
 );
 
 userSchema.pre('save', async function () {
-  if (!this.isNew && this.isModified(['password', 'role', 'active'])) {
+  if (!this.isNew && this.isModified(['password', 'role', 'active', 'allProjects', 'projectIds'])) {
     this.authVersion = (this.authVersion || 0) + 1;
   }
   if (this.isModified('password')) this.password = await bcrypt.hash(this.password, 12);

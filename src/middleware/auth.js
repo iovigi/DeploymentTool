@@ -1,3 +1,4 @@
+const { isSuperAdmin } = require('../services/access.service');
 const User = require('../models/User');
 const auth = require('../services/auth.service');
 
@@ -17,11 +18,11 @@ async function authenticate(req, res, next) {
   next();
 }
 
-function requireAdmin(req, res, next) {
-  if (req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Admin access required' });
+function requireSuperAdmin(req, res, next) {
+  if (!isSuperAdmin(req.user)) {
+    return res.status(403).json({ error: 'Super administrator access required' });
   }
   next();
 }
 
-module.exports = { authenticate, requireAdmin };
+module.exports = { authenticate, requireSuperAdmin };

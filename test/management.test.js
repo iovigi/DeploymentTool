@@ -77,8 +77,8 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
 
   const password = 'local-fixture-password';
   await User.create([
-    { username: 'admin', role: 'admin', password },
-    { username: 'operator', role: 'operator', password },
+    { username: 'admin', role: 'superadmin', password },
+    { username: 'operator', role: 'operator', allProjects: true, password },
   ]);
 
   async function request(path, { token, method = 'GET', body, headers } = {}) {
@@ -160,7 +160,7 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
 
   await ServerSnapshot.create({ _id: 'local', sampledAt: new Date(), events: [{ id: 123 }], iis: { sites: [] } });
   assert.equal((await request('/api/management/server', { token: admin })).data.events[0].id, 123);
-  assert.equal((await request('/api/management/server', { token: operator })).data.events, undefined);
+  assert.equal((await request('/api/management/server', { token: operator })).status, 403);
 
   await Deployment.createIndexes();
   const tracked = await Site.create({

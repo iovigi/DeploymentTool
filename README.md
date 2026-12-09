@@ -30,7 +30,7 @@ flowchart LR
 
 1. Install dependencies with `npm ci --omit=dev`. Create the IIS dashboard site at the checkout and set its pool to **No Managed Code**. Use a standard IIS application pool identity with read access to the checkout and dashboard environment file. Put the checkout, worker configuration and approval directory outside the managed sites root. Grant write access to worker code and configuration only to trusted local administrators.
 2. Copy `.env.example` to `.env` for the dashboard. Configure `MONGODB_URI`, `JWT_SECRET` and `VAULT_KEY`. Use `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` separately for each key. Store a backup of the Vault key separately from MongoDB. Use the same Vault key in the dashboard and worker.
-3. Set `ADMIN_PASSWORD` for `npm run init-admin`. Remove the bootstrap password from the environment file after creating the account. On an upgrade, rotate any previous default password and replace the sample JWT secret.
+3. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` for `npm run init-admin` to create the first super administrator. Remove the bootstrap password from the environment file after creating the account. On an upgrade, rotate any previous default password and replace the sample JWT secret.
 4. Create a dedicated worker environment file such as `C:\ProgramData\DeploymentTool\worker.env`. Set the MongoDB URI, Vault key and worker settings below. Create the managed sites root on a local drive. Give the service account write access, and give individual application pools read access to their own site directories. Put app-writable data outside the checkout directory and scope any additional ACLs to the specific pool.
 5. From an elevated Windows PowerShell console, start `npm run worker` once with `$env:DOTENV_CONFIG_PATH` pointing at the worker environment file. Keep it running long enough for **Server** in the dashboard to show a fresh sample and a healthy local probe. To install it as a Windows service, put the WinSW executable and [service configuration](scripts/windows/DeploymentTool.Worker.xml) in the checkout root as `DeploymentTool.Worker.exe` and `DeploymentTool.Worker.xml`. Adjust the executable, environment file and log paths. Run `DeploymentTool.Worker.exe install`, assign the dedicated worker identity in Windows Services and start the service. Treat the IIS management worker as a privileged service. Use one worker per database and IIS server.
 6. When the local health probe is working, set `ALLOW_IIS_RESTART=true` in the worker configuration if you want to expose the full restart action. The worker performs a graceful IIS restart and checks WAS, W3SVC and the dashboard's `/healthz`. Other IIS sites and the dashboard are temporarily unavailable during the restart. Job results are available after IIS returns.
@@ -70,7 +70,24 @@ Set `PUBLIC_ORIGIN` to the exact external HTTPS origin if IIS or a gateway chang
 
 The login endpoints share MongoDB rate limits across dashboard processes. Each 15-minute window permits 5 attempts per username and client address, 20 per username across addresses, and 60 per client address. With iisnode named pipes, requests without a client address share the address bucket. Rate-limited responses include `Retry-After`. New and reset passwords require at least 14 characters and accept at most 72 UTF-8 bytes. Use **Change password** below the account menu to update your password.
 
-REST and MCP clients get a Bearer token from `POST /api/auth/login`. Password changes, role changes and account activation changes invalidate existing browser sessions and API tokens for that user. On upgrade, sign in again in the browser and obtain fresh API tokens, as older tokens predate versioning. If an older account used a password over the byte limit, reset it through **Users** or the local `npm run init-admin` bootstrap for an administrator.
+REST and MCP clients get a Bearer token from `POST /api/auth/login`. Password changes, role changes, project grant changes and account activation changes invalidate existing browser sessions and API tokens for that user. On upgrade, sign in again in the browser and obtain fresh API tokens, as older tokens predate versioning. If an older account used a password over the byte limit, reset it through **Users** or the local `npm run init-admin` bootstrap for an administrator.
+
+## Users, roles and project access
+
+A registered IIS site is the project boundary. In **Users → Edit**, a super administrator assigns a role and chooses individual projects or **All current and future projects**. Ordinary accounts start without access to any projects and receive only the permissions allowed by their role.
+
+| Role | Permissions |
+| --- | --- |
+| Super admin (`superadmin`) | Every project, user and system-wide tool. Manages user roles and project grants. |
+| Project admin (`admin`) | View and deploy assigned projects, and manage GitHub Actions triggers for them. |
+| Operator (`operator`) | View and deploy assigned projects. |
+| Viewer (`viewer`) | View assigned projects, deployment history and logs. |
+
+The all-projects grant extends project scope and preserves the user's role. User administration, IIS provisioning and imports, server metrics, worker jobs, Vault, DNS, mail, hosts and approved PowerShell remain super administrator functions. Project scope applies to the dashboard, direct REST requests, deployment log streams and MCP tools.
+
+**Upgrade from the earlier `admin` and `operator` roles.** After updating the installation, run `npm run init-admin` locally with the chosen existing administrator's `ADMIN_USERNAME` and a new `ADMIN_PASSWORD`. This promotes that account to `superadmin`, activates it and revokes older sessions. Then assign project permissions to existing users. Earlier administrator and operator accounts have no project grants by default. Super administrator provisioning uses the local bootstrap command. Ordinary accounts can be managed through **Users** or the user REST API.
+
+For user creation or updates, the super administrator can set `role`, `projectIds` with registered site IDs, and `allProjects`. Updating project grants invalidates that user's existing browser sessions and Bearer tokens. The user signs in again to continue.
 
 ## Sites and deployments
 
@@ -89,7 +106,7 @@ For an upgrade, existing site records remain visible. To manage one, enroll its 
 3. Leave **Allow management for eligible sites** clear to register sites for inventory only. Select it to enable editing, Vault bindings and deploys on eligible sites. Every imported site keeps its existing IIS configuration, application pool and files. **Import details** shows its original bindings and IIS identity. **Remove registration** removes its DeploymentTool record and keeps the site and pool in IIS.
 4. Eligible sites require a dedicated pool using `ApplicationPoolIdentity`, a supported HTTP/HTTPS binding configuration and a plain directory directly under `IIS_SITES_ROOT` or a configured `IIS_IMPORT_ROOTS` directory. Include only roots whose site files and Git metadata are writable by the worker and trusted administrators. Protected sites, shared pools, additional applications, specific-IP bindings, and paths outside the configured roots remain view only.
 
-For REST, queue `POST /api/sites/import/preview` with `{ "server": "web01", "offset": 0 }` and fetch the job result from `GET /api/management/operations/:id`. Pass the selected `id` and `revision` values from the preview's `sites` array to `POST /api/sites/import` as `{ "server": "web01", "manageEligible": true, "sites": [...] }`. Admins can also use MCP `preview_iis_import` and `import_iis_sites`.
+For REST, queue `POST /api/sites/import/preview` with `{ "server": "web01", "offset": 0 }` and fetch the job result from `GET /api/management/operations/:id`. Pass the selected `id` and `revision` values from the preview's `sites` array to `POST /api/sites/import` as `{ "server": "web01", "manageEligible": true, "sites": [...] }`. Super admins can also use MCP `preview_iis_import` and `import_iis_sites`.
 
 ## GitHub Actions triggers
 
@@ -130,13 +147,13 @@ The worker manages a delimited section in `%SystemRoot%\System32\drivers\etc\hos
 
 ## Vault
 
-An admin adds or rotates a database connection string, SMTP credential, or other service secret in **Vault**. The API seals values with AES-256-GCM before putting jobs in MongoDB. List responses expose names and types. In **Sites → Secrets**, attach an entry to a site-specific variable such as `DATABASE_URL`, `SMTP_PASSWORD` or `CONNECTIONSTRINGS__DEFAULT`. Applications read the value from the pool's process environment. Rotation reapplies existing bindings. If a rotation partially fails, the job names affected sites. Reapply it after resolving the reported problem.
+A super admin adds or rotates a database connection string, SMTP credential, or other service secret in **Vault**. The API seals values with AES-256-GCM before putting jobs in MongoDB. List responses expose names and types. In **Sites → Secrets**, attach an entry to a site-specific variable such as `DATABASE_URL`, `SMTP_PASSWORD` or `CONNECTIONSTRINGS__DEFAULT`. Applications read the value from the pool's process environment. Rotation reapplies existing bindings. If a rotation partially fails, the job names affected sites. Reapply it after resolving the reported problem.
 
 IIS needs the actual value at runtime, so protect `applicationHost.config`, IIS configuration history and their backups with the same care as other server secrets. Scope each database or service credential to the site and its required permissions.
 
 ## Approved PowerShell
 
-Admins can submit PowerShell text through **Scripts**, `POST /api/scripts/run` or MCP `run_powershell`. The job returns the SHA-256 used to authorize the exact text, with UTF-8 BOM and CRLF normalized. A local Windows admin reviews the script and registers it from a trusted file:
+Super admins can submit PowerShell text through **Scripts**, `POST /api/scripts/run` or MCP `run_powershell`. The job returns the SHA-256 used to authorize the exact text, with UTF-8 BOM and CRLF normalized. A local Windows admin reviews the script and registers it from a trusted file:
 
 ```powershell
 .\scripts\windows\approve-script.ps1 -ScriptPath C:\Review\SiteMaintenance.ps1 `
@@ -148,40 +165,40 @@ Create the account as a local standard user with **Log on as a batch job** and a
 
 ## Server monitoring
 
-**Server** shows sample freshness, IIS site and service state, management HTTP health, available disk and RAM, CPU utilization, and top processes by CPU, RAM and data I/O. Admins can also see recent critical, error and warning events from the Windows System and Application logs. The worker samples every 30 seconds. **Worker jobs** shows persisted results even after the dashboard or its application pool restarts. If the worker is interrupted mid-job, it marks the interrupted job failed on startup so you can inspect the actual IIS state before retrying.
+**Server** shows sample freshness, IIS site and service state, management HTTP health, available disk and RAM, CPU utilization, and top processes by CPU, RAM and data I/O. Super administrators can also see recent critical, error and warning events from the Windows System and Application logs. The worker samples every 30 seconds. **Worker jobs** shows persisted results even after the dashboard or its application pool restarts. If the worker is interrupted mid-job, it marks the interrupted job failed on startup so you can inspect the actual IIS state before retrying.
 
 ## REST API
 
-Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` is a public readiness endpoint for the dashboard and MongoDB. Queued requests return HTTP 202 and a record ID. Admins can read worker jobs through the management API. Operators can view sites and server health and queue Git deployments to registered sites.
+Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` is a public readiness endpoint for the dashboard and MongoDB. Queued requests return HTTP 202 and a record ID. Super administrators can read worker jobs and server health. Project administrators and operators can deploy projects in their scope.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET / POST | `/api/sites` | List registered sites / queue site creation (admin). |
-| GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (admin). For an import, removal unregisters the site. |
-| POST | `/api/sites/import/preview`, `/api/sites/import` | Admin. Scan the worker's IIS or register selected existing sites. |
+| GET / POST | `/api/sites` | List registered sites / queue site creation (super admin). |
+| GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (super admin). For an import, removal unregisters the site. |
+| POST | `/api/sites/import/preview`, `/api/sites/import` | Super admin. Scan the worker's IIS or register selected existing sites. |
 | GET | `/api/sites/:id/refs` | List Git branches and tags. |
-| GET / PUT | `/api/sites/:id/github` | Read triggers and recent GitHub Actions runs / replace site triggers (admin). |
+| GET / PUT | `/api/sites/:id/github` | Read triggers and recent runs / replace triggers (project admin or super admin) within the assigned scope. |
 | POST | `/api/github/webhook` | Receive signed GitHub workflow run events. Uses GitHub HMAC instead of JWT. |
-| PUT | `/api/sites/:id/secrets` | Admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
+| PUT | `/api/sites/:id/secrets` | Super admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
 | GET / POST | `/api/deployments` | Deployment history / queue `{ "siteId": "...", "gitRef": "main" }`. |
 | GET | `/api/deployments/:id`, `/api/deployments/:id/stream` | Result or SSE logs with a bearer header. |
-| GET / POST | `/api/management/vault` | Admin. List metadata / queue `{ "name": "orders-db", "kind": "database", "value": "..." }`. |
-| GET | `/api/management/server` | Read a server snapshot. |
-| POST | `/api/management/iis/restart` | Admin. Queue restart with `{ "confirm": true }`. |
-| GET | `/api/management/operations`, `/api/management/operations/:id` | Admin. Job history or individual status. |
-| GET / POST | `/api/scripts` | Admin. List and save script templates. |
-| GET / PUT / DELETE | `/api/scripts/:id` | Admin. Read, update or delete a template. |
-| POST | `/api/scripts/run` | Admin. Queue `{ "type": "powershell", "content": "..." }`. |
-| GET / PUT / DELETE | `/api/network/cloudflare` | Admin. Read connection status, connect with `{ "token": "..." }` or disconnect. |
-| GET | `/api/network/cloudflare/zones` | Admin. List accessible zones. |
-| GET / POST | `/api/network/cloudflare/zones/:zoneId/records` | Admin. List or create records. |
-| PATCH / DELETE | `/api/network/cloudflare/zones/:zoneId/records/:recordId` | Admin. Update or delete a DNS record. |
-| POST | `/api/network/dns/preview`, `/api/network/iis/bind` | Admin. Preview IIS/SMTP records or queue an IIS binding. |
-| POST | `/api/network/mail/read` | Admin. Queue a mail inventory read. Pass optional `domain` and `offset`. |
-| PUT | `/api/network/mail/domains`, `/api/network/mail/accounts`, `/api/network/mail/aliases` | Admin. Save mail settings through the worker. |
-| POST / PUT | `/api/network/hosts/read`, `/api/network/hosts` | Admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
-| GET / POST | `/api/users` | Admin. List or create users. |
-| PUT / DELETE | `/api/users/:id` | Admin. Update or delete a user. |
+| GET / POST | `/api/management/vault` | Super admin. List metadata / queue `{ "name": "orders-db", "kind": "database", "value": "..." }`. |
+| GET | `/api/management/server` | Super admin. Read a full server snapshot. |
+| POST | `/api/management/iis/restart` | Super admin. Queue restart with `{ "confirm": true }`. |
+| GET | `/api/management/operations`, `/api/management/operations/:id` | Super admin. Job history or individual status. |
+| GET / POST | `/api/scripts` | Super admin. List and save script templates. |
+| GET / PUT / DELETE | `/api/scripts/:id` | Super admin. Read, update or delete a template. |
+| POST | `/api/scripts/run` | Super admin. Queue `{ "type": "powershell", "content": "..." }`. |
+| GET / PUT / DELETE | `/api/network/cloudflare` | Super admin. Read connection status, connect with `{ "token": "..." }` or disconnect. |
+| GET | `/api/network/cloudflare/zones` | Super admin. List accessible zones. |
+| GET / POST | `/api/network/cloudflare/zones/:zoneId/records` | Super admin. List or create records. |
+| PATCH / DELETE | `/api/network/cloudflare/zones/:zoneId/records/:recordId` | Super admin. Update or delete a DNS record. |
+| POST | `/api/network/dns/preview`, `/api/network/iis/bind` | Super admin. Preview IIS/SMTP records or queue an IIS binding. |
+| POST | `/api/network/mail/read` | Super admin. Queue a mail inventory read. Pass optional `domain` and `offset`. |
+| PUT | `/api/network/mail/domains`, `/api/network/mail/accounts`, `/api/network/mail/aliases` | Super admin. Save mail settings through the worker. |
+| POST / PUT | `/api/network/hosts/read`, `/api/network/hosts` | Super admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
+| GET / POST | `/api/users` | Super admin. List or create users. |
+| PUT / DELETE | `/api/users/:id` | Super admin. Update or delete a user. |
 | POST | `/api/auth/login` | Exchange credentials for a Bearer token for REST and MCP. |
 | POST / DELETE | `/api/auth/session` | Create or revoke the dashboard cookie session. Requires the browser origin and `X-DeploymentTool-Request: 1`. |
 | GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password and revoke existing sessions and tokens. |
@@ -202,10 +219,10 @@ Example site creation body:
 
 Connect a Streamable HTTP MCP client to `https://<dashboard-host>/mcp` using the same bearer header as the REST API. The transport uses stateless HTTP POST. Obtain and renew the JWT through the login endpoint. Tool discovery is role-aware.
 
-- **Read and deploy** — `list_sites`, `server_status`, `deploy_site`, `get_deployment`, `get_github_actions`.
-- **Admin** — `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`, `set_github_triggers`.
+- **Project access** — `list_sites`, `get_deployment` and `get_github_actions`. Operators and project admins also get `deploy_site`. Project admins can use `set_github_triggers`.
+- **Super admin** — all project tools plus `server_status`, `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`, `set_github_triggers`.
 
-Network tools for admins include `add_iis_binding`, `read_hmail`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and the Cloudflare zone and DNS record tools. Connect Cloudflare and create or reset mailbox passwords through UI or REST. Use `get_operation` to read the outcome of queued Windows jobs.
+Network tools for super admins include `add_iis_binding`, `read_hmail`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and the Cloudflare zone and DNS record tools. Connect Cloudflare and create or reset mailbox passwords through UI or REST. Use `get_operation` to read the outcome of queued Windows jobs.
 
 Put new secret values into Vault through the UI or REST API. Give the MCP client the entry name to attach. For site setup with an MCP client, call `create_site`, read its result with `get_operation` to get the site ID, then call `bind_vault_secret` and `deploy_site` as needed.
 

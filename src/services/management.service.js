@@ -1,3 +1,4 @@
+const { projectScope } = require('./access.service');
 const { z } = require('zod');
 const { isIP } = require('node:net');
 const { createHash } = require('node:crypto');
@@ -124,8 +125,8 @@ async function serverSnapshot(admin) {
   };
 }
 
-async function listSites() {
-  const [sites, snapshot] = await Promise.all([Site.find().select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(), serverSnapshot(false)]);
+async function listSites(user) {
+  const [sites, snapshot] = await Promise.all([Site.find(projectScope(user)).select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(), serverSnapshot(false)]);
   const states = new Map((snapshot.status === 'online' ? snapshot.iis?.sites || [] : [])
     .map(site => [site.name.toLowerCase(), site.state]));
   return sites.map(site => ({

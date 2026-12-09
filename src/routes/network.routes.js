@@ -1,9 +1,9 @@
 const router = require('express').Router();
-const { authenticate, requireAdmin } = require('../middleware/auth');
+const { authenticate, requireSuperAdmin } = require('../middleware/auth');
 const { enqueue } = require('../services/management.service');
 const cloudflare = require('../services/cloudflare.service');
 
-router.use(authenticate, requireAdmin);
+router.use(authenticate, requireSuperAdmin);
 function queue(kind, payload = req => req.body) {
   return async (req, res) => res.status(202).json(await enqueue(kind, payload(req), req.user));
 }

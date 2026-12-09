@@ -1,8 +1,8 @@
 const router = require('express').Router();
-const { authenticate, requireAdmin } = require('../middleware/auth');
+const { authenticate, requireSuperAdmin } = require('../middleware/auth');
 const ctrl = require('../controllers/scripts.controller');
 
-router.use(authenticate, requireAdmin);
+router.use(authenticate, requireSuperAdmin);
 router.get('/', ctrl.list);
 router.get('/:id', ctrl.getOne);
 router.post('/', ctrl.create);

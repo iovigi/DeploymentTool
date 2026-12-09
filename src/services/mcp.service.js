@@ -5,8 +5,8 @@ const service = require('./management.service');
 const cloudflare = require('./cloudflare.service');
 const network = require('./network.validation');
 const github = require('./github.service');
-const Deployment = require('../models/Deployment');
-const { enqueueDeployment } = require('../controllers/deployments.controller');
+const { isSuperAdmin, canConfigureProject, canDeploy } = require('./access.service');
+const { enqueueDeployment, findDeployment } = require('../controllers/deployments.controller');
 
 function createMcpServer(user) {
   const server = new McpServer({ name: 'DeploymentTool', version: '1.1.0' });
@@ -18,25 +18,26 @@ function createMcpServer(user) {
     }));
   }
 
-  const admin = user.role === 'admin';
-  tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), service.listSites, true);
-  tool('server_status', 'Read IIS status, server resource usage and installed IIS technologies. Admins also see recent Windows events.',
-    z.object({}), () => service.serverSnapshot(admin), true);
-  tool('deploy_site', 'Queue deployment of a Git ref to a configured site',
+  tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), () => service.listSites(user), true);
+  if (isSuperAdmin(user)) tool('server_status', 'Read full server status and Windows events',
+    z.object({}), () => service.serverSnapshot(true), true);
+  if (canDeploy(user)) tool('deploy_site', 'Queue deployment of a Git ref to a configured site',
     z.object({ siteId: z.string(), gitRef: service.gitRef }), args => enqueueDeployment(args, user));
 
   tool('get_deployment', 'Read the status and available logs of a deployment', service.siteId, async ({ id }) => {
-    const record = await Deployment.findById(id).lean();
+    const record = await findDeployment(id, user).lean();
     if (!record) throw new Error('Deployment not found');
     return record;
   }, true);
 
   tool('get_github_actions', 'Read a site’s GitHub Actions triggers, workflow runs and linked deployment status',
-    service.siteId, ({ id }) => github.activity(id), true);
+    service.siteId, ({ id }) => github.activity(id, user), true);
 
-  if (admin) {
+  if (canConfigureProject(user)) {
     tool('set_github_triggers', 'Replace a site’s GitHub Actions triggers. An empty list disables all triggers.',
-      github.triggerConfig, github.configure);
+      github.triggerConfig, args => github.configure(args, user));
+  }
+  if (isSuperAdmin(user)) {
     function queue(name, description, kind, schema) {
       tool(name, description, schema, args => service.enqueue(kind, args, user));
     }

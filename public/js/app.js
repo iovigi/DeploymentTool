@@ -1,5 +1,8 @@
 const state = { user: null, page: 'dashboard' };
 
+const roleLabels = { superadmin: 'Super admin', admin: 'Project admin', operator: 'Operator', viewer: 'Viewer' };
+const superAdmin = () => state.user?.role === 'superadmin';
+
 async function api(method, path, body) {
   const opts = {
     method,
@@ -89,9 +92,9 @@ function showApp() {
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('app-view').classList.remove('hidden');
   document.getElementById('sidebar-user').textContent = state.user.username;
-  document.getElementById('sidebar-role').textContent = state.user.role;
+  document.getElementById('sidebar-role').textContent = roleLabels[state.user.role] || state.user.role;
   document.getElementById('sidebar-initial').textContent = [...state.user.username][0]?.toUpperCase() || '?';
-  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.user.role !== 'admin'));
+  document.querySelectorAll('.superadmin-only').forEach(el => el.classList.toggle('hidden', !superAdmin()));
   navigate('dashboard');
 }
 
@@ -200,7 +203,7 @@ async function dashboard() {
 
   try {
     const [sites, deployments, server] = await Promise.all([
-      api('GET', '/sites'), api('GET', '/deployments'), api('GET', '/management/server'),
+      api('GET', '/sites'), api('GET', '/deployments'), superAdmin() ? api('GET', '/management/server') : {},
     ]);
     if (!view.isConnected) return;
     const online = sites.filter(site => site.iisState === 'Started').length;
@@ -217,17 +220,17 @@ async function dashboard() {
     view.innerHTML = `
       <div class="overview-banner">
         <div>
-          <h2>Infrastructure overview</h2>
-          <p>${headline}${server.sampledAt ? ' · Sampled ' + escHtml(fmtDate(server.sampledAt)) : ''}</p>
+          <h2>${superAdmin() ? 'Infrastructure overview' : 'Project overview'}</h2>
+          ${superAdmin() ? `<p>${headline}${server.sampledAt ? ' · Sampled ' + escHtml(fmtDate(server.sampledAt)) : ''}</p>` : ''}
         </div>
-        <button type="button" class="worker-chip" data-online="${server.status === 'online'}" data-action="serverPage">${worker}</button>
+        ${superAdmin() ? `<button type="button" class="worker-chip" data-online="${server.status === 'online'}" data-action="serverPage">${worker}</button>` : ''}
       </div>
       <div class="grid grid-cols-2 xl:grid-cols-4 gap-3 mb-5">
         ${[
           ['Sites', sites.length, online + ' running in IIS', '◫'],
           ['Deployments', deployments.length, active + ' pending or running', '↑'],
           ['Success rate', successRate, finished.length + ' finished deployments', '✓'],
-          ['Server CPU', cpu, ram, '▤'],
+          ...(superAdmin() ? [['Server CPU', cpu, ram, '▤']] : []),
         ].map(([label, value, note, icon], index) => `<article class="overview-stat">
           <span class="stat-label">${label}</span>
           <span class="stat-icon ${colors[index]}" aria-hidden="true">${icon}</span>
@@ -276,7 +279,7 @@ function statCard(icon, label, value, color) {
 /* ===== SITES ===== */
 async function sites() {
   const content = document.getElementById('page-content');
-  if (state.user.role === 'admin') {
+  if (superAdmin()) {
     document.getElementById('page-action').innerHTML = `
       <div class="flex gap-2">
         <button type="button" data-action="openIisImport" class="${secondaryButton}">Import IIS sites</button>
@@ -311,17 +314,17 @@ async function sites() {
                 <td data-label="Last deployment" class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
                 <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
-                    ${s.gitRepo && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${state.user.role !== 'viewer' && s.gitRepo && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
                     ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${s.iisImport ? `<button data-action="openImportedSite" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Import details</button>` : ''}
-                    ${state.user.role === 'admin' ? `
+                    ${superAdmin() ? `
                       ${!s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openSiteSecrets" data-id="${s._id}" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
                       <button data-action="openSiteModal" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>` : ''}
                       <button data-action="${s.iisImport ? 'removeImportedSite' : 'deleteSite'}" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">${s.iisImport ? 'Remove registration' : 'Delete'}</button>
                     ` : ''}
                   </div>
                 </td>
-              </tr>`).join('') : '<tr><td colspan="6" class="px-6 py-10 text-center text-slate-400">No sites yet. Create one!</td></tr>'}
+              </tr>`).join('') : `<tr><td colspan="6" class="px-6 py-10 text-center text-slate-400">${superAdmin() ? 'No sites registered yet.' : 'No projects have been assigned to you.'}</td></tr>`}
           </tbody>
         </table>
       </div>`;
@@ -784,115 +787,70 @@ async function deleteScript(id, name) {
 
 /* ===== USERS ===== */
 async function users() {
-  const content = document.getElementById('page-content');
-  document.getElementById('page-action').innerHTML = `
-    <button data-action="openUserModal" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors">
-      + New User
-    </button>`;
-  content.innerHTML = `<div class="text-slate-400">Loading...</div>`;
+  const view = document.getElementById('page-content');
+  document.getElementById('page-action').innerHTML = `<button data-action="openUserModal" class="${buttonStyle}">+ New User</button>`;
+  view.textContent = 'Loading users…';
   try {
-    const data = await api('GET', '/users');
-    content.innerHTML = `
-      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
-        <table class="stack-table w-full text-sm">
-          <thead class="bg-slate-50 text-slate-500 text-xs uppercase">
-            <tr>
-              <th class="px-6 py-3 text-left">Username</th>
-              <th class="px-6 py-3 text-left">Role</th>
-              <th class="px-6 py-3 text-left">Status</th>
-              <th class="px-6 py-3 text-left">Created</th>
-              <th class="px-6 py-3 text-left">Actions</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100">
-            ${data.map((u) => `
-              <tr class="hover:bg-slate-50">
-                <td data-label="Username" class="px-6 py-3 font-semibold">${escHtml(u.username)}</td>
-                <td data-label="Role" class="px-6 py-3">
-                  <span class="text-xs font-medium px-2 py-0.5 rounded-full ${u.role === 'admin' ? 'bg-purple-100 text-purple-700' : 'bg-slate-100 text-slate-600'}">
-                    ${u.role}
-                  </span>
-                </td>
-                <td data-label="Status" class="px-6 py-3">${u.active ? '<span class="badge-success">Active</span>' : '<span class="badge-failed">Inactive</span>'}</td>
-                <td data-label="Created" class="px-6 py-3 text-slate-500 text-xs">${fmtDate(u.createdAt)}</td>
-                <td data-label="Actions" class="px-6 py-3">
-                  <div class="flex gap-2">
-                    <button data-action="openUserModal" data-id="${u._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full font-medium transition-colors">Edit</button>
-                    ${u._id !== state.user._id ? `<button data-action="deleteUser" data-id="${u._id}" data-name="${escHtml(u.username)}" class="text-xs bg-red-100 text-red-700 hover:bg-red-200 px-3 py-1 rounded-full font-medium transition-colors">Delete</button>` : ''}
-                  </div>
-                </td>
-              </tr>`).join('')}
-          </tbody>
-        </table>
-      </div>`;
-  } catch (err) {
-    content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
+    const [accounts, projects] = await Promise.all([api('GET', '/users'), api('GET', '/sites')]);
+    if (state.page !== 'users') return;
+    const projectIds = new Set(projects.map(site => site._id));
+    const rows = accounts.map(account => [
+      account.username, roleLabels[account.role], account.role === 'superadmin' || account.allProjects ? 'All projects' :
+        (account.projectIds || []).filter(id => projectIds.has(id)).length + ' assigned',
+      account.active ? 'Active' : 'Inactive',
+    ]);
+    view.innerHTML = `<div class="bg-white rounded-2xl shadow-sm border border-slate-200">
+      ${actionTable(['Username', 'Role', 'Project access', 'Status'], rows, index => {
+        const account = accounts[index];
+        return account.role === 'superadmin' ? '—' : `
+          <button data-action="openUserModal" data-id="${account._id}" class="text-action mr-2">Edit</button>
+          <button data-action="deleteUser" data-id="${account._id}" data-name="${escHtml(account.username)}" class="text-red-700">Delete</button>`;
+      })}
+    </div>`;
+  } catch (error) {
+    if (state.page === 'users') view.textContent = error.message;
   }
 }
 
 async function openUserModal(id) {
-  let user = null;
-  if (id) { try { user = (await api('GET', '/users')).find((u) => u._id === id); } catch {} }
-  const v = user || {};
-
-  openModal(`
-    <div class="p-6">
-      <h2 class="text-lg font-bold text-slate-800 mb-5">${id ? 'Edit User' : 'New User'}</h2>
-      <form id="user-form" class="space-y-4">
-        <div>
-          <label class="block text-sm font-medium text-slate-700 mb-1">Username *</label>
-          <input name="username" value="${escHtml(v.username || '')}" ${id ? 'disabled' : ''} required
-            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 ${id ? 'bg-slate-100' : ''}"/>
+  try {
+    const [accounts, projects] = await Promise.all([id ? api('GET', '/users') : [], api('GET', '/sites')]);
+    if (state.page !== 'users') return;
+    const user = id ? accounts.find(account => account._id === id) : {};
+    if (!user || user.role === 'superadmin') return;
+    const assigned = new Set(user.projectIds || []);
+    networkForm(id ? 'Edit User' : 'New User', `
+      ${field('Username', 'username', user.username || '', id ? 'readonly' : 'required maxlength="128"')}
+      ${field(id ? 'New password (optional)' : 'Password', 'password', '',
+        `type="password" minlength="14" autocomplete="new-password" ${id ? '' : 'required'}`)}
+      <label class="block text-sm">Role<select name="role" class="${inputStyle}">
+        ${['viewer', 'operator', 'admin'].map(role => `<option value="${role}" ${user.role === role ? 'selected' : ''}>${roleLabels[role]}</option>`).join('')}
+      </select></label>
+      <fieldset class="space-y-2">
+        <legend class="text-sm font-semibold">Project access</legend>
+        ${checkField('All current and future projects', 'allProjects', user.allProjects)}
+        <div id="project-access-list" class="border rounded-lg max-h-40 overflow-auto p-2 text-sm ${user.allProjects ? 'hidden' : ''}">
+          ${projects.length ? projects.map(site => `<label class="flex gap-2 items-center py-1">
+            <input type="checkbox" name="projectIds" value="${site._id}" ${assigned.has(site._id) ? 'checked' : ''}>
+            <span>${escHtml(site.name)}</span>
+          </label>`).join('') : '<p class="text-slate-500">No projects are registered yet.</p>'}
         </div>
-        <div>
-          <label class="block text-sm font-medium text-slate-700 mb-1">${id ? 'New Password (leave blank to keep)' : 'Password *'}</label>
-          <input name="password" type="password" autocomplete="new-password" minlength="14" ${id ? '' : 'required'}
-            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"/>
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-slate-700 mb-1">Role</label>
-          <select name="role" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            <option value="operator" ${v.role !== 'admin' ? 'selected' : ''}>Operator</option>
-            <option value="admin" ${v.role === 'admin' ? 'selected' : ''}>Admin</option>
-          </select>
-        </div>
-        ${id ? `
-        <div class="flex items-center gap-2">
-          <input type="checkbox" name="active" id="user-active" ${v.active !== false ? 'checked' : ''} class="rounded">
-          <label for="user-active" class="text-sm text-slate-700">Active</label>
-        </div>` : ''}
-        <div id="user-form-error" class="text-red-500 text-sm hidden"></div>
-        <div class="flex gap-3">
-          <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg transition-colors text-sm">
-            ${id ? 'Update' : 'Create'} User
-          </button>
-          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg transition-colors text-sm">Cancel</button>
-        </div>
-      </form>
-    </div>`);
-
-  document.getElementById('user-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(e.target);
-    const payload = { role: f.get('role') };
-    if (!id) { payload.username = f.get('username'); payload.password = f.get('password'); }
-    else {
-      const pw = f.get('password');
-      if (pw) payload.password = pw;
-      payload.active = document.getElementById('user-active').checked;
-    }
-    const errEl = document.getElementById('user-form-error');
-    try {
-      if (id) await api('PUT', `/users/${id}`, payload);
-      else await api('POST', '/users', payload);
-      toast(`User ${id ? 'updated' : 'created'}`);
+      </fieldset>
+      ${id ? checkField('Active', 'active', user.active) : ''}`, id ? 'Save user' : 'Create user', async values => {
+      const form = document.getElementById('network-form');
+      const payload = {
+        role: values.role, allProjects: values.allProjects === 'on', projectIds: new FormData(form).getAll('projectIds'),
+        ...(values.password && { password: values.password }),
+        ...(id ? { active: values.active === 'on' } : { username: values.username }),
+      };
+      await api(id ? 'PUT' : 'POST', id ? '/users/' + id : '/users', payload);
       closeModal();
+      toast(id ? 'User updated' : 'User created');
       users();
-    } catch (err) {
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
-  });
+    });
+    const checkbox = document.querySelector('#network-form [name=allProjects]');
+    checkbox.onchange = () => document.getElementById('project-access-list').classList.toggle('hidden', checkbox.checked);
+  } catch (error) { toast(error.message, 'error'); }
 }
 
 async function deleteUser(id, name) {
@@ -959,7 +917,7 @@ async function serverPage() {
   view.className = 'space-y-4';
   view.textContent = 'Loading…';
   content.replaceChildren(view);
-  if (state.user.role === 'admin') {
+  if (superAdmin()) {
     const button = document.createElement('button');
     button.className = buttonStyle;
     button.textContent = 'Restart IIS';
@@ -1109,7 +1067,7 @@ function addGitHubTrigger(rows, trigger = {}) {
 async function openGitHubActions(id) {
   try {
     const value = await api('GET', `/sites/${id}/github`);
-    const admin = state.user.role === 'admin';
+    const admin = superAdmin() || state.user.role === 'admin';
     openModal(`<div class="p-6 space-y-4">
       <h2 class="font-semibold text-lg">GitHub Actions</h2>
       <p class="text-sm text-slate-600">${value.repository ? escHtml(value.repository) : 'Set a GitHub HTTPS repository for this site.'}</p>

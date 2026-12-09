@@ -36,7 +36,7 @@ test('browser sessions, API tokens, CSRF protection and throttling', { skip: !pr
 
   // Existing account documents may predate authentication versioning.
   const { insertedId } = await User.collection.insertOne({
-    username: 'admin', role: 'admin', active: true, password: await bcrypt.hash(password, 12), __v: 0,
+    username: 'admin', role: 'superadmin', active: true, password: await bcrypt.hash(password, 12), __v: 0,
   });
   const operator = await User.create({ username: 'operator', password, role: 'operator' });
 

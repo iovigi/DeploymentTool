@@ -53,21 +53,21 @@
         <div class="rail-group">
           <span class="rail-label">Overview</span>
           <button type="button" class="nav-link" data-page="dashboard"><span aria-hidden="true">▦</span> Dashboard</button>
-          <button type="button" class="nav-link" data-page="serverPage"><span aria-hidden="true">▤</span> Server</button>
+          <button type="button" class="nav-link superadmin-only" data-page="serverPage"><span aria-hidden="true">▤</span> Server</button>
         </div>
         <div class="rail-group">
           <span class="rail-label">Delivery</span>
           <button type="button" class="nav-link" data-page="sites"><span aria-hidden="true">◫</span> Sites</button>
           <button type="button" class="nav-link" data-page="deployments"><span aria-hidden="true">↑</span> Deployments</button>
-          <button type="button" class="nav-link admin-only" data-page="operations"><span aria-hidden="true">↻</span> Worker jobs</button>
+          <button type="button" class="nav-link superadmin-only" data-page="operations"><span aria-hidden="true">↻</span> Worker jobs</button>
         </div>
-        <div class="rail-group admin-only">
+        <div class="rail-group superadmin-only">
           <span class="rail-label">Infrastructure</span>
           <button type="button" class="nav-link" data-page="dnsPage"><span aria-hidden="true">◎</span> DNS</button>
           <button type="button" class="nav-link" data-page="mailPage"><span aria-hidden="true">✉︎</span> Mail</button>
           <button type="button" class="nav-link" data-page="hostsPage"><span aria-hidden="true">≡</span> Windows Hosts</button>
         </div>
-        <div class="rail-group admin-only">
+        <div class="rail-group superadmin-only">
           <span class="rail-label">Administration</span>
           <button type="button" class="nav-link" data-page="vaultPage"><span aria-hidden="true">◇</span> Vault</button>
           <button type="button" class="nav-link" data-page="scripts"><span aria-hidden="true">›_</span> Scripts</button>

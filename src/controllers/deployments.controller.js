@@ -1,24 +1,31 @@
+const User = require('../models/User');
+const { projectScope, projectFilter, requireDeployAccess } = require('../services/access.service');
 const Site = require('../models/Site');
 const Deployment = require('../models/Deployment');
 const validation = require('../services/management.service');
 
 async function list(req, res) {
-  const filter = {};
-  if (req.query.siteId) filter.site = validation.siteId.parse({ id: req.query.siteId }).id;
+  const filter = req.query.siteId === undefined ? projectScope(req.user, 'site') :
+    projectFilter(req.user, validation.siteId.parse({ id: req.query.siteId }).id, 'site');
   res.json(await Deployment.find(filter).sort({ createdAt: -1 }).limit(100));
+}
+
+function findDeployment(id, user) {
+  return Deployment.findOne({ _id: id, ...projectScope(user, 'site') });
 }
 
 async function getOne(req, res) {
   const { id } = validation.siteId.parse(req.params);
-  const deployment = await Deployment.findById(id);
+  const deployment = await findDeployment(id, req.user);
   if (!deployment) return res.status(404).json({ error: 'Deployment not found' });
   res.json(deployment);
 }
 
 async function enqueueDeployment({ siteId, gitRef }, user) {
+  requireDeployAccess(user);
   validation.siteId.parse({ id: siteId });
   validation.gitRef.parse(gitRef);
-  const site = await Site.findById(siteId);
+  const site = await Site.findOne(projectFilter(user, siteId));
   if (!site) throw Object.assign(new Error('Site not found'), { status: 404 });
   if (site.iisImport?.readOnly) throw Object.assign(new Error('This imported site is registered for inventory only'), { status: 409 });
   if (!site.gitRepo) throw Object.assign(new Error('Site has no Git repository'), { status: 400 });
@@ -39,7 +46,7 @@ async function create(req, res) {
 
 async function stream(req, res) {
   const { id } = validation.siteId.parse(req.params);
-  let deployment = await Deployment.findById(id).lean();
+  let deployment = await findDeployment(id, req.user).lean();
   if (!deployment) return res.status(404).json({ error: 'Deployment not found' });
 
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform' });
@@ -57,7 +64,9 @@ async function stream(req, res) {
     if (done) return res.end();
     timer = setTimeout(async () => {
       try {
-        deployment = await Deployment.findById(id).lean();
+        const user = await User.findById(req.user.id).select('+authVersion');
+        if (!user?.active || user.authVersion !== req.user.authVersion) return res.end();
+        deployment = await findDeployment(id, user).lean();
         if (!deployment) return res.end();
         update();
       } catch { res.end(); }
@@ -66,4 +75,4 @@ async function stream(req, res) {
   update();
 }
 
-module.exports = { list, getOne, create, stream, enqueueDeployment };
+module.exports = { list, getOne, create, stream, enqueueDeployment, findDeployment };

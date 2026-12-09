@@ -1,3 +1,4 @@
+const { projectFilter, requireProjectAdmin } = require('./access.service');
 const { createHmac, timingSafeEqual } = require('node:crypto');
 const { z } = require('zod');
 const Site = require('../models/Site');
@@ -63,9 +64,10 @@ function error(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-async function configure(input) {
+async function configure(input, user) {
+  requireProjectAdmin(user);
   const { id, triggers } = triggerConfig.parse(input);
-  const site = await Site.findById(id).select('gitRepo provisioning iisImport.readOnly');
+  const site = await Site.findOne(projectFilter(user, id)).select('gitRepo provisioning iisImport.readOnly');
   if (!site) throw error(404, 'Site not found');
   if (site.iisImport?.readOnly) throw error(409, 'This imported site is registered for inventory only');
   if (site.provisioning) throw error(409, 'Complete site provisioning first');
@@ -78,9 +80,9 @@ async function configure(input) {
   return { repository: name, triggers };
 }
 
-async function activity(id) {
+async function activity(id, user) {
   siteId.parse({ id });
-  const site = await Site.findById(id).select('gitRepo githubRepository githubTriggers');
+  const site = await Site.findOne(projectFilter(user, id)).select('gitRepo githubRepository githubTriggers');
   if (!site) throw error(404, 'Site not found');
   const runs = await GitHubRun.find({ site: id }).select('-site -statusRank').sort({ runUpdatedAt: -1, _id: -1 }).limit(50).lean();
   const deployments = await Deployment.find({ 'github.key': { $in: runs.map(run => run._id) } }).select('github.key status').lean();

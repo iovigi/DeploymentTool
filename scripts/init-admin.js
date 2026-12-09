@@ -14,14 +14,16 @@ async function main() {
 
   const existing = await User.findOne({ username }).select('+authVersion');
   if (existing) {
-    if (existing.role !== 'admin') throw new Error('That username belongs to a non-admin account');
+    if (!['admin', 'superadmin'].includes(existing.role)) throw new Error('That username belongs to a non-admin account');
     console.log(`User '${username}' already exists. Updating password...`);
     existing.password = password;
+    existing.role = 'superadmin';
+    existing.active = true;
     await existing.save();
-    console.log('Password updated.');
+    console.log('Super administrator access configured.');
   } else {
-    await User.create({ username, password, role: 'admin' });
-    console.log(`Admin user '${username}' created.`);
+    await User.create({ username, password, role: 'superadmin' });
+    console.log(`Super administrator '${username}' created.`);
   }
 
   await mongoose.disconnect();
