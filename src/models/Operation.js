@@ -9,7 +9,9 @@ const schema = new mongoose.Schema({
   error: String,
   startedAt: Date,
   finishedAt: Date,
-}, { timestamps: true });
+  // minimize: false keeps an empty `{}` payload. Mongoose otherwise drops it on save, and the worker
+  // then rejects jobs such as hosts.read with "Job contains invalid configuration".
+}, { timestamps: true, minimize: false });
 schema.index({ status: 1, createdAt: 1 });
 
 module.exports = mongoose.model('Operation', schema);
