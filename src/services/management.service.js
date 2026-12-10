@@ -1,4 +1,5 @@
-const { projectScope } = require('./access.service');
+const { projectScope, projectFilter } = require('./access.service');
+const { reserveAttempt } = require('./auth.service');
 const { z } = require('zod');
 const { isIP } = require('node:net');
 const { createHash } = require('node:crypto');
@@ -84,6 +85,7 @@ const schemas = {
   'site.create': siteCreate,
   'site.update': siteUpdate,
   'site.delete': siteId,
+  'site.health': siteId,
   'site.secret': secretBinding,
   'iis.restart': restartInput,
   'script.run': z.object({ hash: taskHash }),
@@ -111,7 +113,12 @@ async function enqueue(kind, input, user) {
     }) };
   }
   if (kind === 'mail.alias') network.checkMailDomain(network.mailAlias.parse(input));
-  const op = await Operation.create({ kind, payload: schemas[kind].parse(payload), requestedBy: user.username });
+  if (kind === 'mail.read' && user.role === 'mail_reader') {
+    await reserveAttempt('mcp:mail:' + user.id, 30, Math.floor(Date.now() / 900000));
+  }
+  const op = await Operation.create({
+    kind, payload: schemas[kind].parse(payload), requestedBy: user.username, mcpConnection: user.mcpConnection,
+  });
   return { _id: op.id, kind, status: op.status, ...(kind === 'script.run' && { hash: payload.hash }) };
 }
 
@@ -136,12 +143,49 @@ async function listSites(user) {
   }));
 }
 
+async function siteHealth(siteId, user) {
+  const [site, snapshot] = await Promise.all([
+    Site.findOne(projectFilter(user, id.parse(siteId))).select('name appPoolName provisioning iisImport lastDeployedAt').lean(),
+    serverSnapshot(false),
+  ]);
+  if (!site) throw new Error('Site not found');
+  const matchingHost = !site.iisImport || site.iisImport.server === snapshot.iis?.server;
+  const native = matchingHost && snapshot.status === 'online' &&
+    snapshot.iis?.sites?.find(item => item.name.toLowerCase() === site.name.toLowerCase());
+  return {
+    siteId: site._id, name: site.name, iisState: native?.state || 'Unknown',
+    workerStatus: snapshot.status, sampledAt: snapshot.sampledAt, provisioning: Boolean(site.provisioning),
+    lastDeployedAt: site.lastDeployedAt,
+  };
+}
+
+async function queueSiteProbe(siteId, user) {
+  const site = await Site.findOne(projectFilter(user, id.parse(siteId))).select('provisioning iisImport.readOnly').lean();
+  if (!site) throw new Error('Site not found');
+  if (site.provisioning || site.iisImport?.readOnly) throw new Error('HTTP checks require an active managed site');
+  await reserveAttempt('mcp:probe:' + user.id, 30, Math.floor(Date.now() / 900000));
+  const job = await Operation.create({ kind: 'site.health', site: site._id, payload: { id: siteId }, requestedBy: user.username });
+  return { _id: job.id, status: job.status };
+}
+
+async function siteProbeResult(operationId, user) {
+  const job = await Operation.findOne({ _id: id.parse(operationId), kind: 'site.health', ...projectScope(user, 'site') }).lean();
+  if (!job || !await Site.exists(projectFilter(user, job.site))) throw new Error('Site health check not found');
+  return { _id: job._id, status: job.status, result: job.result, error: job.error };
+}
+
 function listOperations() {
   return Operation.find().sort({ createdAt: -1 }).limit(100).lean();
 }
 
 function getOperation(operationId) {
   return Operation.findById(id.parse(operationId)).lean();
+}
+
+async function getMailInspection(operationId, user) {
+  if (!user.mcpConnection) return null;
+  return Operation.findOne({ _id: id.parse(operationId), kind: 'mail.read', mcpConnection: user.mcpConnection })
+    .select('kind status result error').lean();
 }
 
 function listVault() {
@@ -151,4 +195,5 @@ function listVault() {
 module.exports = {
   enqueue, schemas, iisInventory, iisImport, siteBinding, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
   hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault,
+  siteHealth, queueSiteProbe, siteProbeResult, getMailInspection,
 };

@@ -8,7 +8,7 @@ const network = require('./network');
 const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
-const { invoke, checkHttp } = require('./windows');
+const { invoke, checkHttp, checkSiteHttp } = require('./windows');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const defaults = [{ protocol: 'http', port: 80, hostname: '' }];
@@ -168,6 +168,16 @@ const operations = {
   'site.create': createSite,
   'site.update': updateSite,
   'site.bind': addSiteBinding,
+  'site.health': async ({ id }) => {
+    const site = await getSite(id);
+    if (site.provisioning) throw new Error('Complete site provisioning first');
+    const settings = configuration(site, 'probeBinding');
+    const binding = settings.bindings?.find(item => item.protocol === 'https' && item.hostname) ||
+      settings.bindings?.find(item => item.protocol === 'http' && item.hostname);
+    if (!binding) throw new Error('HTTP health checks require a configured hostname binding');
+    await invoke('iis.ps1', { ...settings, binding });
+    return { checkedAt: new Date().toISOString(), protocol: binding.protocol, hostname: binding.hostname, ...await checkSiteHttp(binding) };
+  },
   'mail.read': settings => network.mail('read', settings),
   'mail.domain': settings => network.mail('domain', settings),
   'mail.account': settings => network.mail('account', settings),

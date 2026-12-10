@@ -1,5 +1,10 @@
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const modern = require('@modelcontextprotocol/server');
+const { pipeline } = require('node:stream/promises');
+const { Readable } = require('node:stream');
+const { authenticate } = require('../middleware/auth');
+const access = require('./mcp-access.service');
 const { z } = require('zod');
 const service = require('./management.service');
 const cloudflare = require('./cloudflare.service');
@@ -8,17 +13,44 @@ const github = require('./github.service');
 const { isSuperAdmin, canConfigureProject, canDeploy } = require('./access.service');
 const { enqueueDeployment, findDeployment } = require('../controllers/deployments.controller');
 
-function createMcpServer(user) {
-  const server = new McpServer({ name: 'DeploymentTool', version: '1.1.0' });
+function createMcpServer(user, Server = McpServer) {
+  const server = new Server({ name: 'DeploymentTool', version: '1.2.0' }, {
+    instructions: 'Use only the projects and tools granted to this connection. Follow queued jobs to their final status.',
+    capabilities: { tools: { listChanged: false } },
+  });
   function tool(name, description, schema, handler, readOnly = false) {
     server.registerTool(name, {
-      description, inputSchema: schema, annotations: { readOnlyHint: readOnly },
-    }, async args => ({
-      content: [{ type: 'text', text: JSON.stringify(await handler(args)) }],
-    }));
+      description, inputSchema: schema, annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: true },
+    }, async args => {
+      try {
+        return { content: [{ type: 'text', text: JSON.stringify(await handler(args)) }] };
+      } catch (error) {
+        if (error.name === 'ZodError' || error.name?.startsWith('Mongo')) throw new Error('The operation failed validation or storage');
+        return { isError: true, content: [{ type: 'text', text: error.message }] };
+      }
+    });
+  }
+
+  if (isSuperAdmin(user) || user.role === 'mail_reader') {
+    tool('read_hmail', 'Check hMailServer listeners and domains, or list mailbox and forwarding configuration for a domain. Read the job using get_operation.',
+      network.mailRead, args => service.enqueue('mail.read', args, user), true);
+  }
+  if (user.role === 'mail_reader') {
+    tool('get_operation', 'Read a mail inspection queued by this connection', service.siteId, async ({ id }) => {
+      const result = await service.getMailInspection(id, user);
+      if (!result) throw new Error('Mail inspection not found');
+      return result;
+    }, true);
+    return server;
   }
 
   tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), () => service.listSites(user), true);
+  tool('get_site_health', 'Read a site’s last sampled IIS state, sample freshness and deployment time',
+    service.siteId, ({ id }) => service.siteHealth(id, user), true);
+  tool('check_site_http', 'Queue a read-only loopback HTTP HEAD probe for a managed IIS site’s configured hostname binding',
+    service.siteId, ({ id }) => service.queueSiteProbe(id, user), true);
+  tool('get_site_http_check', 'Read the status and result of a site HTTP health check by job ID',
+    service.siteId, ({ id }) => service.siteProbeResult(id, user), true);
   if (isSuperAdmin(user)) tool('server_status', 'Read full server status and Windows events',
     z.object({}), () => service.serverSnapshot(true), true);
   if (canDeploy(user)) tool('deploy_site', 'Queue deployment of a Git ref to a configured site',
@@ -38,12 +70,11 @@ function createMcpServer(user) {
       github.triggerConfig, args => github.configure(args, user));
   }
   if (isSuperAdmin(user)) {
-    function queue(name, description, kind, schema) {
-      tool(name, description, schema, args => service.enqueue(kind, args, user));
+    function queue(name, description, kind, schema, readOnly = false) {
+      tool(name, description, schema, args => service.enqueue(kind, args, user), readOnly);
     }
     queue('add_iis_binding', 'Add a hostname binding to a managed IIS site while preserving existing bindings',
       'site.bind', service.siteBinding);
-    queue('read_hmail', 'Read hMailServer domains or list mailboxes and aliases for a specific domain', 'mail.read', network.mailRead);
     queue('configure_hmail_domain', 'Create or enable or disable an hMailServer domain', 'mail.domain', network.mailDomain);
     queue('configure_mailbox_forwarding', 'Update an existing mailbox and its forwarding. Use null to remove forwarding.',
       'mail.account', network.mailCreate);
@@ -88,11 +119,41 @@ function createMcpServer(user) {
 }
 
 async function handleMcp(req, res) {
-  const configuredOrigin = process.env.PUBLIC_ORIGIN;
-  if (req.headers.origin && (!configuredOrigin || req.headers.origin !== configuredOrigin)) {
+  const configuredOrigin = access.origin();
+  if (req.headers.origin && req.headers.origin !== configuredOrigin) {
     return res.status(403).json({ error: 'Origin forbidden' });
   }
+  if (configuredOrigin) res.set('WWW-Authenticate',
+    'Bearer resource_metadata="' + configuredOrigin + '/.well-known/oauth-protected-resource/mcp", scope="mcp:access"');
+  const bearer = req.get('Authorization')?.match(/^Bearer (dtm_[A-Za-z0-9_-]{43})$/)?.[1];
+  if (bearer) {
+    req.user = await access.resolve(bearer);
+    if (!req.user) return res.status(401).json({ error: 'Invalid or expired MCP connection' });
+    res.removeHeader('WWW-Authenticate');
+    return serveMcp(req, res);
+  }
+  return authenticate(req, res, () => {
+    res.removeHeader('WWW-Authenticate');
+    return serveMcp(req, res);
+  });
+}
+
+async function serveMcp(req, res) {
   if (req.method !== 'POST') return res.set('Allow', 'POST').sendStatus(405);
+  const request = new Request((access.origin() || 'http://localhost') + '/mcp', {
+    method: 'POST', headers: new Headers(req.headers), body: JSON.stringify(req.body),
+  });
+  if (!await modern.isLegacyRequest(request, req.body)) {
+    const handler = modern.createMcpHandler(() => createMcpServer(req.user, modern.McpServer));
+    try {
+      const response = await handler.fetch(request);
+      res.status(response.status);
+      for (const [name, value] of response.headers) res.set(name, value);
+      if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+      else res.end();
+    } finally { await handler.close(); }
+    return;
+  }
   const server = createMcpServer(req.user);
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   res.on('close', () => { server.close().catch(() => {}); });

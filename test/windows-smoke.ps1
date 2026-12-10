@@ -126,6 +126,7 @@ try {
     $site.bindings += @{ protocol = 'https'; port = 49162; hostname = $hostname; certificateThumbprint = $cert.Thumbprint }
     $null = Invoke-Helper 'iis.ps1' ($site + @{ action = 'update'; applyBindings = $true })
     Assert-Http $hostname 49162 https
+    $null = Invoke-Helper 'iis.ps1' ($site + @{ action = 'probeBinding'; binding = $site.bindings[1] }) @('-ShowDiagnostic')
 
     Write-Host 'Appending an IIS hostname while preserving HTTP and HTTPS bindings'
     $otherHostname = 'other-' + $hostname

@@ -1,8 +1,8 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('node:path');
-const { authenticate } = require('./middleware/auth');
 const { handleMcp } = require('./services/mcp.service');
+const mcpAccess = require('./routes/mcp-access.routes');
 
 const app = express();
 app.disable('x-powered-by');
@@ -38,10 +38,12 @@ app.use('/api/scripts', require('./routes/scripts.routes'));
 app.use('/api/users', require('./routes/users.routes'));
 app.use('/api/network', require('./routes/network.routes'));
 app.use('/api/management', require('./routes/management.routes'));
-app.all('/mcp', authenticate, handleMcp);
+app.use(mcpAccess.publicRoutes);
+app.use('/api/mcp-access', mcpAccess.account);
+app.all('/mcp', handleMcp);
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint not found' }));
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, '../public', 'index.html')));
+app.get(['/', '/mcp-connect.html'], (req, res) => res.sendFile(path.join(__dirname, '../public', 'index.html')));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);

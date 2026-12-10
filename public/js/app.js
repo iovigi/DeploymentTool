@@ -98,7 +98,7 @@ function showApp() {
   if (superAdmin() && cloudflareReturn) {
     navigate('dnsPage');
     finishCloudflareSignIn();
-  } else navigate('dashboard');
+  } else navigate(location.pathname === '/mcp-connect.html' ? 'mcpConnections' : 'dashboard');
 }
 
 function showLogin(message = '') {
@@ -174,12 +174,12 @@ function navigate(page) {
     if (selected) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
-  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users' };
+  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users', mcpConnections: 'MCP Connections' };
   const title = document.getElementById('page-title');
   title.textContent = titles[page] || page;
   title.focus({ preventScroll: true });
   document.getElementById('page-action').replaceChildren();
-  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage };
+  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage, mcpConnections };
   pages[page]?.();
 }
 

@@ -60,4 +60,21 @@ async function checkHttp() {
   });
 }
 
-module.exports = { invoke, configuredProbe, checkHttp, localEnvironment };
+function checkSiteHttp({ protocol, hostname, port }) {
+  const client = protocol === 'https' ? https : http;
+  return new Promise(resolve => {
+    const request = client.request({
+      hostname: '127.0.0.1', port, path: '/', method: 'HEAD', agent: false,
+      headers: { Host: hostname + (port === (protocol === 'https' ? 443 : 80) ? '' : ':' + port) },
+      ...(protocol === 'https' && { servername: hostname }),
+      signal: AbortSignal.timeout(3500),
+    }, response => {
+      response.resume();
+      resolve({ reachable: true, httpStatus: response.statusCode, ok: response.statusCode >= 200 && response.statusCode < 400 });
+    });
+    request.on('error', error => resolve({ reachable: false, ok: false, error: error.code || error.name }));
+    request.end();
+  });
+}
+
+module.exports = { invoke, configuredProbe, checkHttp, checkSiteHttp, localEnvironment };

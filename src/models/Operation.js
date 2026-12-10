@@ -4,6 +4,8 @@ const schema = new mongoose.Schema({
   kind: { type: String, required: true },
   payload: { type: mongoose.Schema.Types.Mixed, required: true, select: false },
   requestedBy: { type: String, required: true },
+  site: { type: mongoose.Schema.Types.ObjectId },
+  mcpConnection: { type: mongoose.Schema.Types.ObjectId },
   status: { type: String, enum: ['pending', 'running', 'success', 'failed'], default: 'pending' },
   result: mongoose.Schema.Types.Mixed,
   error: String,

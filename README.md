@@ -221,14 +221,18 @@ Example site creation body:
 
 ## MCP
 
-Connect a Streamable HTTP MCP client to `https://<dashboard-host>/mcp` using the same bearer header as the REST API. The transport uses stateless HTTP POST. Obtain and renew the JWT through the login endpoint. Tool discovery is role-aware.
+Open **MCP Connections** in the dashboard, or visit `/mcp-connect.html`. The page explains setup for ChatGPT, ChatGPT Work, Claude, Claude Cowork, Codex and Claude Code. Configure `PUBLIC_ORIGIN` as the exact dashboard HTTPS origin. Give the client `https://<dashboard-host>/mcp`. Cloud-hosted clients need network access to this HTTPS endpoint and the authorization and discovery endpoints. A local CLI can use a server reachable on its private network.
 
-- **Project access** — `list_sites`, `get_deployment` and `get_github_actions`. Operators and project admins also get `deploy_site`. Project admins can use `set_github_triggers`.
-- **Super admin** — all project tools plus `server_status`, `create_site`, `update_site`, `delete_site`, `list_vault`, `bind_vault_secret`, `restart_iis`, `run_powershell`, `list_operations`, `get_operation`, `set_github_triggers`.
+The Streamable HTTP endpoint supports the [MCP 2026-07-28 revision](https://modelcontextprotocol.io/specification/2026-07-28) and stateless 2025 clients. Clients that support OAuth discover the authorization server, register via DCR and use Authorization Code with S256 PKCE. The DeploymentTool consent page lets the signed-in user choose a role and project scope. For CLI clients that need a static credential, create a scoped token in the same page. It is shown once and works only on MCP. Existing clients that use a DeploymentTool REST Bearer token continue to have the original account's MCP permissions. Use a scoped connection for new clients.
 
-Network tools for super admins include `add_iis_binding`, `read_hmail`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and the Cloudflare zone and DNS record tools. Connect Cloudflare and create or reset mailbox passwords through UI or REST. Use `get_operation` to read the outcome of queued Windows jobs.
+- **Viewer** can list scoped sites, inspect deployment history and GitHub workflow status, and check site health. Use `get_site_health` for the latest IIS sample. For an active managed site with a matching hostname binding, use `check_site_http` and poll `get_site_http_check` with the returned job ID. The worker sends a loopback HEAD request to the configured site over HTTP or HTTPS and reports the status. The probe checks the local binding, so public DNS, the CDN and external reachability need a separate check.
+- **Operator** adds `deploy_site` for scoped projects. **Project admin** adds `set_github_triggers`.
+- **Mail viewer** is a connection profile a super admin can grant for checking hMailServer configuration and reading only the mail jobs queued by that connection.
+- **Super admin** can also use server-wide tools such as `create_site`, `server_status`, `read_hmail`, `get_operation`, Vault and DNS. To create a site, call `create_site` and poll `get_operation` for the new site ID. To check mail, call `read_hmail` and poll the job for hMailServer domains and SMTP listeners, or request a domain to see mailboxes, aliases and forwarding configuration. The tool reads administration data only.
 
-Put new secret values into Vault through the UI or REST API. Give the MCP client the entry name to attach. For site setup with an MCP client, call `create_site`, read its result with `get_operation` to get the site ID, then call `bind_vault_secret` and `deploy_site` as needed.
+A connection cannot exceed the issuing account's current role or project access. Revoke a connection in **My connections**. Scoped tokens and OAuth grants expire after 30 days. OAuth clients can refresh their one-hour access token until the grant expires. Account changes that invalidate sign-in also invalidate its MCP connections.
+
+Network tools for super admins include `add_iis_binding`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and Cloudflare DNS tools. Use the dashboard or REST for new Vault secret values and mailbox passwords. Give the MCP client only the Vault entry name when binding secrets to a site.
 
 ## Development and verification
 

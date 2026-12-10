@@ -162,7 +162,7 @@ async function confirmPassword(req, user) {
   await Attempt.deleteOne({ _id: attempt });
 }
 
-module.exports = {
+module.exports = { reserveAttempt,
   assertBrowserRequest, mutationMethods, readBrowserToken, setBrowserCookie, clearBrowserCookie,
   createSession, revokeSession, browserIdentity, signToken, bearerIdentity, credentials, confirmPassword,
   requireNewPassword, isNewPassword,

@@ -347,6 +347,14 @@ try {
                 Protect-GitMetadata $manager $website.Name
                 $manager.CommitChanges()
             }
+            'probeBinding' {
+                if ($website.State -ne 'Started') { Fail 'IIS site is not started' }
+                $expected = '*:{0}:{1}' -f $request.binding.port, $request.binding.hostname
+                $binding = $website.Bindings | Where-Object {
+                    $_.Protocol -eq $request.binding.protocol -and $_.BindingInformation -eq $expected
+                }
+                if (!$binding) { Fail 'The configured hostname binding is no longer available on this IIS site' }
+            }
             'recycle' {
                 if ($pool.State -eq 'Started') { $null = $pool.Recycle() }
             }
