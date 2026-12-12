@@ -14,7 +14,9 @@ router.put('/mail/domains', queue('mail.domain'));
 router.put('/mail/accounts', queue('mail.account'));
 router.put('/mail/aliases', queue('mail.alias'));
 router.post('/hosts/read', queue('hosts.read', () => ({})));
-router.put('/hosts', queue('hosts.save'));
+const saveHosts = queue('hosts.save');
+router.post('/hosts/save', saveHosts);
+router.put('/hosts', saveHosts);
 router.post('/iis/bind', queue('site.bind'));
 
 router.get('/cloudflare', async (req, res) => res.json(await cloudflare.status()));

@@ -530,7 +530,7 @@ async function hostsPage() {
         hostname: row.querySelector('[name=hostname]').value,
         ip: row.querySelector('[name=ip]').value,
       }));
-      const updated = await networkJob('PUT', '/hosts', { revision: value.revision, entries });
+      const updated = await networkJob('POST', '/hosts/save', { revision: value.revision, entries });
       toast(updated.flushed === false ? 'Saved. Windows could not flush its DNS cache.' : 'Hosts mappings saved');
       render(updated);
     });

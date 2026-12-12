@@ -144,7 +144,7 @@ Example trigger payload for `PUT /api/sites/:id/github`:
 
 ## Windows hosts mappings
 
-Enable `ALLOW_HOSTS_MANAGEMENT=true` on the worker and open **Windows Hosts**. Add a hostname and an IPv4 or IPv6 address such as `127.0.0.1`, `::1` or a server on the local network. Remove a row and apply to delete a managed mapping. These overrides apply on the Windows server.
+Enable `ALLOW_HOSTS_MANAGEMENT=true` on the worker and open **Windows Hosts**. Add a hostname and an IPv4 or IPv6 address such as `127.0.0.1`, `::1` or a server on the local network. Remove a row and apply to delete a managed mapping. These overrides apply on the Windows server. The dashboard saves through `POST /api/network/hosts/save` so edits work behind IIS configurations that reject PUT with HTTP 405. Existing API clients can still use `PUT /api/network/hosts`.
 
 The worker manages a delimited section in `%SystemRoot%\System32\drivers\etc\hosts`. It preserves Windows and manual mappings outside that section, protects localhost, rejects conflicts with manual entries and checks the file revision before replacing it. Each write produces a backup at `hosts.deploymenttool.bak` and tries to flush the Windows DNS client cache.
 
@@ -200,7 +200,7 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | POST | `/api/network/dns/preview`, `/api/network/iis/bind` | Super admin. Preview IIS/SMTP records or queue an IIS binding. |
 | POST | `/api/network/mail/read` | Super admin. Queue a mail inventory read. Pass optional `domain` and `offset`. |
 | PUT | `/api/network/mail/domains`, `/api/network/mail/accounts`, `/api/network/mail/aliases` | Super admin. Save mail settings through the worker. |
-| POST / PUT | `/api/network/hosts/read`, `/api/network/hosts` | Super admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
+| POST | `/api/network/hosts/read`, `/api/network/hosts/save` | Super admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
 | GET / POST | `/api/users` | Super admin. List or create users. |
 | PUT / DELETE | `/api/users/:id` | Super admin. Update or delete a user. |
 | POST | `/api/auth/login` | Exchange credentials for a Bearer token for REST and MCP. |

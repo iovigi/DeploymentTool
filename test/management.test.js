@@ -247,10 +247,15 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   });
   assert.equal(iisBinding.status, 202);
   assert.equal((await Operation.findById(iisBinding.data._id).select('+payload')).payload.binding.hostname, 'app.example.net');
-  const hostsJob = await request(baseNetwork + '/hosts', {
-    token: admin, method: 'PUT', body: { revision: '1'.repeat(64), entries: [{ hostname: 'test.example.net', ip: '127.0.0.1' }] },
-  });
-  assert.equal(hostsJob.status, 202);
+  const hostsUpdate = { revision: '1'.repeat(64), entries: [{ hostname: 'test.example.net', ip: '127.0.0.1' }] };
+  for (const [method, path] of [['POST', '/hosts/save'], ['PUT', '/hosts']]) {
+    const hostsJob = await request(baseNetwork + path, { token: admin, method, body: hostsUpdate });
+    assert.equal(hostsJob.status, 202);
+    const queued = await Operation.findById(hostsJob.data._id).select('+payload').lean();
+    assert.equal(queued.kind, 'hosts.save');
+    assert.deepEqual(queued.payload, hostsUpdate);
+    assert.equal((await request(baseNetwork + path, { token: operator, method, body: hostsUpdate })).status, 403);
+  }
 
   const providerToken = 'fixture-token-only-for-cloudflare';
   const zoneId = '1'.repeat(32);
