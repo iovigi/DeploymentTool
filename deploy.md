@@ -1,28 +1,28 @@
-# Деплой на DeploymentTool с Claude Code
+# Deploying DeploymentTool with Claude Code
 
-Този runbook е за инсталиране или обновяване на самия **DeploymentTool** на Windows Server с IIS. Dashboard, REST API и MCP се обслужват от един IIS сайт. Worker-ът работи като отделна Windows услуга на същия сървър.
+This runbook installs or upgrades **DeploymentTool** itself on a Windows Server with IIS. One IIS site serves the dashboard, REST API and MCP. The worker runs as a separate Windows service on the same server.
 
-Подай на Claude Code следната задача от checkout-а на проекта:
+Give Claude Code the following task from the project checkout:
 
-> Прочети `deploy.md` и следвай стъпките за първа инсталация или обновяване на DeploymentTool. Използвай разрешената Windows PowerShell сесия към целевия сървър. Потвърди кой сървър, IIS сайт, application pool, Windows услуга и Git commit ще използваш. Върни резултатите от проверките след деплоя.
+> Read `deploy.md` and follow the steps for a first installation or an upgrade of DeploymentTool. Use the authorized Windows PowerShell session to the target server. Confirm which server, IIS site, application pool, Windows service and Git commit you will use. Report the verification results after the deployment.
 
-## 1. Провери целта и версията
+## 1. Check the target and the version
 
-1. Работи в Windows PowerShell 5.1 на сървъра или през вече конфигуриран WinRM, SSH или друг разрешен административен канал. Ако достъпът липсва или целта е неясна, поискай канала или липсващите параметри. Изпълнявай командите само на потвърдената машина.
-2. Установи дали DeploymentTool вече работи. Запиши името на машината, директорията, IIS сайта, application pool-а, HTTPS адреса, worker услугата и пътя до конфигурацията ѝ. За съществуваща инсталация използвай реалните имена и директории. Примерните стойности по-долу са за замяна.
-3. Провери избрания commit от `main` в [GitHub Actions](https://github.com/iovigi/DeploymentTool/actions). Използвай пълния SHA на одобрената версия с успешно изпълнен **Windows IIS smoke test** и го фиксирай за целия деплой.
-4. Провери 64-битов Node.js 22 или по-нов, Git, IIS 10 с IIS Management Scripts and Tools, IIS URL Rewrite и iisnode, съвместим с архитектурата на Node.js. Провери достъпа до автентикиран MongoDB 6+ от dashboard-а и worker-а. За MongoDB на друга машина използвай TLS.
-5. Вземи нужните тайни от одобрено хранилище или от локалния администратор. Пази ги в защитените файлове или в процесната среда. В Git, чата и отчета записвай само имената на настройките и резултатите от проверките.
+1. Work in Windows PowerShell 5.1 on the server, or through an already configured WinRM, SSH or other authorized administrative channel. If access is missing or the target is unclear, ask for the channel or the missing parameters. Run commands only on the confirmed machine.
+2. Determine whether DeploymentTool is already running. Record the machine name, directory, IIS site, application pool, HTTPS address, worker service and the path to its configuration. For an existing installation, use the real names and directories. The example values below are placeholders.
+3. Check the chosen commit from `main` in [GitHub Actions](https://github.com/iovigi/DeploymentTool/actions). Use the full SHA of the approved version with a successful **Windows IIS smoke test** and pin it for the whole deployment.
+4. Check 64-bit Node.js 22 or later, Git, IIS 10 with IIS Management Scripts and Tools, IIS URL Rewrite, and iisnode matching the Node.js architecture. Check access to an authenticated MongoDB 6+ from both the dashboard and the worker. Use TLS for MongoDB on another machine.
+5. Obtain the required secrets from an approved store or from the local administrator. Keep them in the protected files or in the process environment. In Git, chat and the report, record only setting names and verification results.
 
-## 2. Първа инсталация
+## 2. First installation
 
-### Приложение и конфигурация
+### Application and configuration
 
-Клонирай в отделна директория извън корена на управляваните IIS сайтове. В едно и също PowerShell изпълнение проверявай `$LASTEXITCODE` след всяка native команда и спри при грешка.
+Clone into a separate directory outside the root of the managed IIS sites. Within one PowerShell run, check `$LASTEXITCODE` after every native command and stop on failure.
 
 ```powershell
 $installDir = 'C:\Apps\DeploymentTool'
-$releaseSha = '<одобреният пълен Git SHA>'
+$releaseSha = '<approved full Git SHA>'
 git clone https://github.com/iovigi/DeploymentTool.git $installDir
 if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
 Set-Location -LiteralPath $installDir
@@ -32,23 +32,23 @@ npm.cmd ci --omit=dev
 if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
 ```
 
-Създай `.env` по [шаблона](.env.example). Задай `MONGODB_URI`, `JWT_SECRET`, `VAULT_KEY` и `PUBLIC_ORIGIN` с точния HTTPS адрес без завършваща наклонена черта. Генерирай отделни случайни стойности за JWT и Vault. Vault ключът е 64 шестнадесетични символа и се архивира отделно от MongoDB. IIS подава `PORT` като named pipe. Остави `AUTH_ALLOW_INSECURE_LOOPBACK=false` в production.
+Create `.env` from the [template](.env.example). Set `MONGODB_URI`, `JWT_SECRET`, `VAULT_KEY` and `PUBLIC_ORIGIN` with the exact HTTPS origin and no trailing slash. Generate separate random values for JWT and Vault. The Vault key is 64 hexadecimal characters and is backed up separately from MongoDB. IIS supplies `PORT` as a named pipe. Keep `AUTH_ALLOW_INSECURE_LOOPBACK=false` in production.
 
-Създай защитен `C:\ProgramData\DeploymentTool\worker.env`. Настрой същата база и същия `VAULT_KEY`, отделния локален `IIS_SITES_ROOT`, реалните имена на dashboard сайта и пула в `IIS_PROTECTED_SITES` и `IIS_PROTECTED_POOLS`, както и `IIS_HEALTH_URL` и `IIS_HEALTH_HOST`. Подай адрес на loopback, завършващ на `/healthz`, и binding, който връща HTTP 200 директно. При HTTPS името и довереният сертификат трябва да отговарят на проверката на worker-а. За локален HTTP probe използвай binding, ограничен до loopback. Остави `ALLOW_IIS_RESTART` и `ALLOW_HOSTS_MANAGEMENT` изключени, докато тези функции бъдат изрично поискани. [Пълен списък на настройките](README.md#configuration)
+Create a protected `C:\ProgramData\DeploymentTool\worker.env`. Configure the same database and the same `VAULT_KEY`, a separate local `IIS_SITES_ROOT`, the real dashboard site and pool names in `IIS_PROTECTED_SITES` and `IIS_PROTECTED_POOLS`, and `IIS_HEALTH_URL` and `IIS_HEALTH_HOST`. Use a loopback address ending in `/healthz` and a binding that returns HTTP 200 directly. For HTTPS, the name and trusted certificate must match the worker's check. For a local HTTP probe, use a binding restricted to loopback. Leave `ALLOW_IIS_RESTART` and `ALLOW_HOSTS_MANAGEMENT` disabled until these features are explicitly requested. [Full list of settings](README.md#configuration)
 
-### IIS и Windows услуга
+### IIS and Windows service
 
-1. Създай отделен IIS сайт с физически път към checkout-а и собствен pool с **No Managed Code** и **ApplicationPoolIdentity**. Използвай включения [web.config](web.config), HTTPS binding с реалния hostname и доверен сертификат. Провери за конфликт с текущи bindings. Дай на pool identity права за четене на приложението и неговия `.env`. Дай права за запис в checkout-а и конфигурацията само на доверените администратори.
-2. Създай първия супер администратор с `npm.cmd run init-admin` от checkout-а. Подай `ADMIN_USERNAME` и `ADMIN_PASSWORD` през защитената локална процесна среда. Изчисти bootstrap паролата след изпълнение. Провери входа през HTTPS.
-3. Постави доверен WinSW executable в checkout-а като `DeploymentTool.Worker.exe` и копие на [конфигурацията](scripts/windows/DeploymentTool.Worker.xml) като `DeploymentTool.Worker.xml`. Провери пътя до `node.exe`, пътя до `worker.env` и директорията за логове. От административна PowerShell сесия изпълни `& .\DeploymentTool.Worker.exe install` и провери exit code.
-4. В Windows Services задай отделната service identity с **Log on as a service**. Тя има нужда от достъп до worker конфигурацията и логовете и от правата за конкретните IIS операции. Дай ѝ запис в управлявания корен, а на управляваните IIS pools дай само нужния достъп до собствените им директории. Стартирай реалната услуга с `Start-Service -Name 'DeploymentToolWorker'` при стандартния ID от WinSW. Дръж един worker за тази база и IIS инстанция.
+1. Create a separate IIS site whose physical path is the checkout, with its own pool using **No Managed Code** and **ApplicationPoolIdentity**. Use the included [web.config](web.config) and an HTTPS binding with the real hostname and a trusted certificate. Check for conflicts with existing bindings. Give the pool identity read access to the application and its `.env`. Give write access to the checkout and configuration only to trusted administrators.
+2. Create the first super administrator with `npm.cmd run init-admin` from the checkout. Supply `ADMIN_USERNAME` and `ADMIN_PASSWORD` through the protected local process environment. Clear the bootstrap password afterwards. Verify sign-in over HTTPS.
+3. Place a trusted WinSW executable in the checkout as `DeploymentTool.Worker.exe` and a copy of the [configuration](scripts/windows/DeploymentTool.Worker.xml) as `DeploymentTool.Worker.xml`. Check the path to `node.exe`, the path to `worker.env` and the log directory. From an administrative PowerShell session, run `& .\DeploymentTool.Worker.exe install` and check the exit code.
+4. In Windows Services, assign the dedicated service identity with **Log on as a service**. It needs access to the worker configuration and logs and the rights for the specific IIS operations. Give it write access to the managed root, and give each managed IIS pool only the access it needs to its own directories. Start the service with `Start-Service -Name 'DeploymentToolWorker'` when using the default WinSW ID. Run one worker per database and IIS instance.
 
-## 3. Обновяване на съществуваща инсталация
+## 3. Upgrading an existing installation
 
-1. Запиши текущия commit с `git rev-parse HEAD`. Провери `git status --short` и запази локалните промени. При локално редактирани файлове, които засягат обновяването, първо уточни как да бъдат запазени.
-2. Преди прозореца за поддръжка направи проверими резервни копия на MongoDB, IIS конфигурацията и локалните настройки на dashboard-а и worker-а. Пази Vault ключа отделно и запази съществуващите Vault и JWT ключове при обновяване. Свали версията предварително с `git fetch origin main`.
-3. В прозореца за поддръжка спри подаването на нови jobs и изчакай активните деплойвания и worker jobs да приключат. Спри само услугата на DeploymentTool и неговия IIS pool, след като потвърдиш, че pool-ът е отделен.
-4. В checkout-а превключи на одобрения SHA и инсталирай зависимостите. По-долу стойностите на `$workerService`, `$dashboardPool` и `$releaseSha` трябва вече да са зададени с потвърдените данни.
+1. Record the current commit with `git rev-parse HEAD`. Check `git status --short` and keep local changes. If locally edited files affect the upgrade, first decide how to preserve them.
+2. Before the maintenance window, take verifiable backups of MongoDB, the IIS configuration and the local dashboard and worker settings. Keep the Vault key separately and preserve the existing Vault and JWT keys during the upgrade. Download the version in advance with `git fetch origin main`.
+3. In the maintenance window, stop submitting new jobs and wait for active deployments and worker jobs to finish. Stop only the DeploymentTool service and its IIS pool, after confirming the pool is dedicated.
+4. In the checkout, switch to the approved SHA and install dependencies. Below, `$workerService`, `$dashboardPool` and `$releaseSha` must already hold the confirmed values.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -63,25 +63,25 @@ Start-WebAppPool -Name $dashboardPool
 Start-Service -Name $workerService
 ```
 
-При надграждане от версия преди ролята `superadmin` използвай `npm.cmd run init-admin` с избрания съществуващ администратор и нова парола. След това задай достъпа на останалите акаунти в **Users**. При обичайно обновяване с работещ супер администратор пропусни bootstrap-а. [Права и надграждане](README.md#users-roles-and-project-access)
+When upgrading from a version before the `superadmin` role, run `npm.cmd run init-admin` with the chosen existing administrator and a new password. Then assign access for the other accounts in **Users**. For a routine upgrade with a working super administrator, skip the bootstrap. [Permissions and upgrades](README.md#users-roles-and-project-access)
 
-## 4. Провери резултата
+## 4. Verify the result
 
-- Провери `GET https://<dashboard-host>/healthz` през реалния HTTPS адрес с валидиране на TLS. Очаквай HTTP 200 и header `X-DeploymentTool-Health: ready`. Провери същия endpoint от сървъра с loopback URL и Host header-а на worker-а.
-- Провери входа в dashboard-а и `GET /api/auth/me` с Bearer токен от `POST /api/auth/login`. Ако MCP е нужен, изпълни `tools/list` през `/mcp` с разрешения акаунт. В отчета посочи HTTP резултата без токен или парола.
-- Провери, че Windows услугата е `Running` и **Server** показва прясна проба и успешна локална проверка. Ако статусът е стар, дай време за следващото измерване и прегледай WinSW логовете, Windows Event Viewer и настройките на worker-а.
-- Накрая отчети сървъра, стария и новия SHA, адреса, състоянието на worker-а и резултатите от проверките. Посочи конкретната стъпка и грешка, ако деплоят е спрян.
+- Check `GET https://<dashboard-host>/healthz` through the real HTTPS address with TLS validation. Expect HTTP 200 and the header `X-DeploymentTool-Health: ready`. Check the same endpoint from the server with the loopback URL and the worker's Host header.
+- Check dashboard sign-in and `GET /api/auth/me` with a Bearer token from `POST /api/auth/login`. If MCP is needed, run `tools/list` through `/mcp` with an authorized account. Report the HTTP result without the token or password.
+- Check that the Windows service is `Running` and that **Server** shows a fresh sample and a successful local probe. If the status is stale, allow time for the next sample and review the WinSW logs, Windows Event Viewer and the worker settings.
+- Finally, report the server, the old and new SHA, the address, the worker state and the verification results. Name the specific step and error if the deployment stopped.
 
-## 5. Връщане на предишната версия
+## 5. Rolling back
 
-Ако приложението, входът или worker-ът се провалят след обновяване, спри само worker услугата и pool-а на DeploymentTool. Върни checkout-а към записания предишен SHA, изпълни `npm.cmd ci --omit=dev`, стартирай същия pool и услуга и повтори проверките. Възстановявай IIS или локална конфигурация само за променените настройки. Възстановяването на MongoDB може да загуби записи след архива и изисква отделно одобрение от администратора. При прекъснат job провери състоянието на засегнатия сайт, преди да го пуснеш отново.
+If the application, sign-in or worker fails after an upgrade, stop only the DeploymentTool worker service and pool. Return the checkout to the recorded previous SHA, run `npm.cmd ci --omit=dev`, start the same pool and service and repeat the checks. Restore IIS or local configuration only for settings that changed. Restoring MongoDB can lose records written after the backup and needs separate approval from the administrator. After an interrupted job, check the state of the affected site before running it again.
 
-## Ако задачата е деплой на проект през вече работещ DeploymentTool
+## When the task is deploying a project through a running DeploymentTool
 
-Провери регистрирания сайт, одобрения Git commit и правата на оператора. Използвай **Sites → Deploy**, `POST /api/deployments` с `siteId` и `gitRef` или MCP `deploy_site`. Запиши върнатия deployment ID и следи `GET /api/deployments/:id` или MCP `get_deployment` до краен статус. Потвърди `success`, очаквания `resolvedCommit` и отговора на сайта през неговия URL. За автоматично деплойване след CI виж [GitHub Actions тригерите](README.md#github-actions-triggers).
+Check the registered site, the approved Git commit and the operator's permissions. Use **Sites → Deploy**, `POST /api/deployments` with `siteId` and `gitRef`, or MCP `deploy_site`. Record the returned deployment ID and follow `GET /api/deployments/:id` or MCP `get_deployment` until it reaches a final status. Confirm `success`, the expected `resolvedCommit` and the site's response at its URL. For automatic deployment after CI, see [GitHub Actions triggers](README.md#github-actions-triggers).
 
-### Сайт с release pipeline
+### Sites with a release pipeline
 
-Ако сайтът има [release pipeline](README.md#release-pipelines), избери branch и по желание commit. В dashboard-а използвай **Sites → Deploy**. През REST подай `{ "siteId", "branch", "commit" }`. През MCP първо извикай `list_site_commits`, после `deploy_site` с `branch` и `commit`. Worker-ът изгражда нова release директория, превключва IIS, проверява health и при грешка връща предишната версия. В отчета посочи `resolvedCommit`, `releasePath` и дали има `rolledBack`.
+If the site has a [release pipeline](README.md#release-pipelines), choose a branch and optionally a commit. In the dashboard use **Sites → Deploy**. Through REST send `{ "siteId", "branch", "commit" }`. Through MCP call `list_site_commits` first, then `deploy_site` with `branch` and `commit`. The worker builds a new release directory, switches IIS, checks health and restores the previous release on failure. In the report, include `resolvedCommit`, `releasePath` and whether `rolledBack` is set.
 
-Нов сайт се настройва локално от администратор с `npm run pipeline -- new`, `register`, `credential` и `check`. Pipeline файловете са в `%ProgramData%\DeploymentTool\pipelines` и не се записват в Git, защото съдържат пътища и стъпки за конкретния сървър. От конзолата на сървъра деплой се пуска с `npm run pipeline -- deploy --site <име> --branch <branch>`.
+A local administrator sets up a new site with `npm run pipeline -- new`, `register`, `credential` and `check`. Pipeline files live in `%ProgramData%\DeploymentTool\pipelines` and are not committed to Git, because they contain server-specific paths and steps. From the server console, start a deployment with `npm run pipeline -- deploy --site <name> --branch <branch>`.
