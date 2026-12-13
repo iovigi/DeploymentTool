@@ -119,6 +119,23 @@ test('commit resolution requires the commit to be on the selected branch', async
   await assert.rejects(pipeline.resolveCommit(repoInfo, 'main', 'deadbeef'), /was not found/);
 });
 
+test('releases are byte-exact exports even when Git converts line endings system-wide', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-eol-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=f@example.test', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, 'index.html'), '<p>one</p>\n<p>two</p>\n');
+  git('-c', 'core.autocrlf=false', 'add', 'index.html');
+  git('commit', '-qm', 'lf file');
+  // Simulate Git for Windows with core.autocrlf=true in its system configuration.
+  const env = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.autocrlf', GIT_CONFIG_VALUE_0: 'true' };
+  const archive = (flags) => execFileSync('git', [...flags, 'archive', '--format=tar', 'HEAD', 'index.html'], { cwd: dir, env });
+  // git archive starts with a pax header carrying the commit id; find the file data instead of assuming an offset.
+  const content = tar => { const text = tar.toString('latin1'); const start = text.indexOf('<p>one</p>'); return text.slice(start, start + 24).replace(/\0+$/, ''); };
+  assert.match(content(archive([])), /\r\n/, 'without the flag git archive rewrites LF to CRLF');
+  assert.equal(content(archive(pipeline.GIT_FLAGS)), '<p>one</p>\n<p>two</p>\n');
+});
+
 test('release cleanup keeps the newest releases and never follows shared junctions', { skip: process.platform !== 'win32' }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-releases-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

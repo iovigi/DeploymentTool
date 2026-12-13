@@ -100,8 +100,12 @@ function runProcess(file, args, { cwd, env, timeoutMs, onLine }) {
 
 /* ---------- Git ---------- */
 
+// core.autocrlf=false: releases are byte-exact copies of the commit. Git for Windows often sets
+// core.autocrlf=true system-wide, which makes git archive rewrite LF files to CRLF.
+// A repository's own .gitattributes eol rules still apply.
 const GIT_FLAGS = ['-c', 'core.hooksPath=NUL', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-  '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false'];
+  '-c', 'submodule.recurse=false', '-c', 'http.followRedirects=false', '-c', 'core.symlinks=false',
+  '-c', 'core.autocrlf=false'];
 
 async function gitCredential(definition) {
   if (!definition.credential) return null;
@@ -524,5 +528,5 @@ async function pipelineRefs({ id, branch }) {
 
 module.exports = {
   runPipeline, pipelineRefs, listRefs, resolveCommit, fetchMirror, releaseOf, pruneReleases, redactor, quoteCmd,
-  substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared,
+  substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared, GIT_FLAGS,
 };
