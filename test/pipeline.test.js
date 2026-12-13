@@ -226,3 +226,14 @@ test('runProcess runs .cmd programs with quoted arguments and reports exit codes
   assert.equal(code, 3);
   assert.deepEqual(lines, ['[two words] [C:\\x y]']);
 });
+
+test('worker PowerShell scripts can run native tools and read their exit code', { skip: process.platform !== 'win32' }, () => {
+  const { localEnvironment } = require('../src/worker/windows');
+  const env = localEnvironment();
+  assert.ok(env.PATHEXT, 'PATHEXT must reach PowerShell, or .exe files are opened through the shell');
+  const output = execFileSync(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    "$exe = Join-Path $env:SystemRoot 'System32\\icacls.exe'; $null = & $exe (Join-Path $env:SystemRoot 'win.ini'); 'exit=' + $LASTEXITCODE",
+  ], { env, encoding: 'utf8', windowsHide: true });
+  assert.match(output, /exit=0/);
+});

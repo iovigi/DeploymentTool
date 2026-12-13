@@ -7,7 +7,10 @@ const windows = process.env.SystemRoot || 'C:\\Windows';
 const scripts = path.resolve(__dirname, '../../scripts/windows');
 
 function localEnvironment() {
-  const names = ['SystemRoot', 'SystemDrive', 'windir', 'Path', 'TEMP', 'TMP', 'ProgramData', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'ProgramFiles', 'ProgramFiles(x86)'];
+  // PATHEXT is required: without it PowerShell does not treat .exe files as programs and opens them
+  // through the shell instead, so native tools such as icacls return no output and no exit code.
+  const names = ['SystemRoot', 'SystemDrive', 'windir', 'Path', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP', 'ProgramData',
+    'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'ProgramFiles', 'ProgramFiles(x86)'];
   return Object.fromEntries(names.filter(name => process.env[name]).map(name => [name, process.env[name]]));
 }
 
