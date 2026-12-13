@@ -42,11 +42,16 @@ async function request(url, options, failure) {
     throw error(502, 'GitHub is currently unavailable');
   }
   if (!response.ok || payload?.error) {
-    if (payload?.error === 'bad_verification_code') throw error(409, 'GitHub sign-in expired or was already used. Connect again.');
-    if (payload?.error === 'incorrect_client_credentials' || payload?.error === 'redirect_uri_mismatch') {
-      throw error(409, 'The GitHub OAuth App settings do not match DeploymentTool. Check the client ID, secret and callback URL.');
+    // GitHub's error code is a fixed identifier, safe to show and essential for diagnosing the OAuth App setup.
+    const code = /^[a-z_]{1,64}$/.test(payload?.error || '') ? payload.error : 'HTTP ' + response.status;
+    console.error('GitHub OAuth request failed:', code);
+    if (payload?.error === 'bad_verification_code') {
+      throw error(409, `GitHub rejected the sign-in code (${code}). Connect again; if it repeats, check that the OAuth App callback URL is exactly ${callbackUri()}.`);
     }
-    throw error(502, failure);
+    if (payload?.error === 'incorrect_client_credentials' || payload?.error === 'redirect_uri_mismatch') {
+      throw error(409, `The GitHub OAuth App settings do not match DeploymentTool (${code}). Check the client ID, secret and callback URL ${callbackUri()}.`);
+    }
+    throw error(502, `${failure} (${code})`);
   }
   return { response, payload };
 }
@@ -141,7 +146,9 @@ async function complete(input, user) {
     throw error(502, 'GitHub returned an incomplete sign-in');
   }
   if (grant.refresh_token || grant.expires_in) {
-    throw error(409, 'This is a GitHub App with expiring tokens. Register a GitHub OAuth App for DeploymentTool instead.');
+    console.error('GitHub OAuth grant expires in', Number(grant.expires_in) || 'unknown', 'seconds');
+    throw error(409, `GitHub issued an expiring token (expires_in ${Number(grant.expires_in) || 'unknown'} s), which would stop deployments within hours. ` +
+      'Use a GitHub OAuth App without token expiration.');
   }
   const token = grant.access_token;
   const { response, payload: account } = await request('https://api.github.com/user', {
