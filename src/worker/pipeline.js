@@ -11,6 +11,7 @@ const { promisify } = require('node:util');
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
 const vault = require('../services/vault.service');
+const github = require('../services/github-oauth.service');
 const { gitRef } = require('../services/management.service');
 const { pipelineForSite, branchMatches, pipelinesDir, siteKey } = require('../services/pipeline.schema');
 const { invoke, localEnvironment } = require('./windows');
@@ -106,7 +107,8 @@ async function gitCredential(definition) {
   if (!definition.credential) return null;
   const entry = await VaultEntry.findOne({ name: definition.credential }).select('+encrypted');
   if (!entry) throw new Error(`Vault entry "${definition.credential}" for the Git credential was not found`);
-  const value = vault.open(entry).trim();
+  // GitHub sign-ins from the dashboard may hold an expiring token, which is renewed here when needed.
+  const value = entry.github ? await github.accessToken(entry) : vault.open(entry).trim();
   return value.includes(':') ? value : 'x-access-token:' + value;
 }
 

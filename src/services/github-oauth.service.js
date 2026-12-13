@@ -45,6 +45,9 @@ async function request(url, options, failure) {
     // GitHub's error code is a fixed identifier, safe to show and essential for diagnosing the OAuth App setup.
     const code = /^[a-z_]{1,64}$/.test(payload?.error || '') ? payload.error : 'HTTP ' + response.status;
     console.error('GitHub OAuth request failed:', code);
+    if (payload?.error === 'bad_refresh_token') {
+      throw error(409, 'The GitHub sign-in can no longer be renewed (bad_refresh_token). Connect GitHub again under Vault.');
+    }
     if (payload?.error === 'bad_verification_code') {
       throw error(409, `GitHub rejected the sign-in code (${code}). Connect again; if it repeats, check that the OAuth App callback URL is exactly ${callbackUri()}.`);
     }
@@ -145,12 +148,8 @@ async function complete(input, user) {
       String(grant.token_type).toLowerCase() !== 'bearer') {
     throw error(502, 'GitHub returned an incomplete sign-in');
   }
-  if (grant.refresh_token || grant.expires_in) {
-    console.error('GitHub OAuth grant expires in', Number(grant.expires_in) || 'unknown', 'seconds');
-    throw error(409, `GitHub issued an expiring token (expires_in ${Number(grant.expires_in) || 'unknown'} s), which would stop deployments within hours. ` +
-      'Use a GitHub OAuth App without token expiration.');
-  }
-  const token = grant.access_token;
+  const value = grantValue(grant);
+  const token = value.accessToken;
   const { response, payload: account } = await request('https://api.github.com/user', {
     headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'User-Agent': 'DeploymentTool' },
   }, 'GitHub did not return the signed-in account');
@@ -162,8 +161,8 @@ async function complete(input, user) {
   const name = authorization.vaultName || 'github-' + account.login.toLowerCase();
   await checkTarget(name);
   await VaultEntry.findOneAndUpdate({ name }, { $set: {
-    name, kind: 'service', encrypted: seal(token, name, 'service'),
-    github: { login: account.login, scopes: granted, connectedBy: user.username },
+    name, kind: 'service', encrypted: seal(serialize(value), name, 'service'),
+    github: { login: account.login, scopes: granted, connectedBy: user.username, ...expiry(value) },
   } }, { upsert: true });
   return { name, login: account.login };
 }
@@ -185,7 +184,7 @@ async function disconnect(input) {
           Accept: 'application/vnd.github+json', 'User-Agent': 'DeploymentTool', 'Content-Type': 'application/json',
           Authorization: 'Basic ' + Buffer.from(app.id + ':' + app.secret).toString('base64'),
         },
-        body: JSON.stringify({ access_token: open(entry) }),
+        body: JSON.stringify({ access_token: parse(open(entry)).accessToken }),
       });
       revoked = response.status === 204 || response.status === 404;
     } catch {}
@@ -194,4 +193,106 @@ async function disconnect(input) {
   return { name, revoked };
 }
 
-module.exports = { status, start, complete, disconnect, callbackUri };
+/* ---------- Expiring tokens ----------
+   OAuth Apps with user token expiration issue 8-hour access tokens plus a refresh token valid for about
+   six months. The worker renews them: on use when the access token is about to expire, and in the
+   background so the refresh token keeps rolling forward even when nobody deploys. A refresh token is
+   single use, so renewals of one entry are serialized in-process and saved with a compare-and-set. */
+
+function grantValue(grant) {
+  const now = Date.now();
+  const value = { accessToken: grant.access_token };
+  if (grant.expires_in !== undefined || grant.refresh_token !== undefined) {
+    if (!(Number(grant.expires_in) > 0) || typeof grant.refresh_token !== 'string' ||
+        !/^[A-Za-z0-9_]{20,512}$/.test(grant.refresh_token)) {
+      throw error(502, 'GitHub returned an incomplete expiring token');
+    }
+    value.refreshToken = grant.refresh_token;
+    value.expiresAt = now + Number(grant.expires_in) * 1000;
+    if (Number(grant.refresh_token_expires_in) > 0) value.refreshExpiresAt = now + Number(grant.refresh_token_expires_in) * 1000;
+  }
+  return value;
+}
+
+// Non-expiring tokens stay a plain string, as the CLI stores them; expiring grants are sealed as JSON.
+function serialize(value) {
+  return value.refreshToken ? JSON.stringify({ type: 'github-oauth', ...value }) : value.accessToken;
+}
+
+function parse(text) {
+  const raw = String(text).trim();
+  if (raw.startsWith('{')) {
+    const value = JSON.parse(raw);
+    if (value.type === 'github-oauth' && typeof value.accessToken === 'string') return value;
+  }
+  return { accessToken: raw };
+}
+
+function expiry(value) {
+  return {
+    expiresAt: value.expiresAt ? new Date(value.expiresAt) : undefined,
+    refreshExpiresAt: value.refreshExpiresAt ? new Date(value.refreshExpiresAt) : undefined,
+  };
+}
+
+const renewals = new Map();
+
+async function renew(entry) {
+  const current = parse(open(entry));
+  if (!current.refreshToken) return current.accessToken;
+  const app = client();
+  if (!app) {
+    throw error(409, 'The GitHub token expired. Set GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET in worker.env so the worker can renew it.');
+  }
+  if (current.refreshExpiresAt && current.refreshExpiresAt <= Date.now()) {
+    throw error(409, `The GitHub sign-in in Vault entry "${entry.name}" expired. Connect GitHub again under Vault.`);
+  }
+  const { payload } = await request('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: app.id, client_secret: app.secret, grant_type: 'refresh_token', refresh_token: current.refreshToken,
+    }),
+  }, 'GitHub declined to renew the token');
+  if (typeof payload?.access_token !== 'string' || !/^[A-Za-z0-9_]{20,255}$/.test(payload.access_token)) {
+    throw error(502, 'GitHub returned an incomplete renewed token');
+  }
+  const next = grantValue(payload);
+  const saved = await VaultEntry.updateOne({ _id: entry._id, encrypted: entry.encrypted }, { $set: {
+    encrypted: seal(serialize(next), entry.name, entry.kind),
+    'github.expiresAt': expiry(next).expiresAt || null, 'github.refreshExpiresAt': expiry(next).refreshExpiresAt || null,
+  } });
+  if (!saved.modifiedCount) {
+    // Another process renewed first; its token is the valid one now.
+    const latest = await VaultEntry.findById(entry._id).select('+encrypted');
+    if (!latest) throw error(404, 'The GitHub Vault entry was removed');
+    return parse(open(latest)).accessToken;
+  }
+  return next.accessToken;
+}
+
+function renewOnce(entry) {
+  const key = String(entry._id);
+  if (!renewals.has(key)) renewals.set(key, renew(entry).finally(() => renewals.delete(key)));
+  return renewals.get(key);
+}
+
+// The access token for a Vault entry, renewed first when it expires within five minutes.
+async function accessToken(entry) {
+  const value = parse(open(entry));
+  if (!value.expiresAt || value.expiresAt > Date.now() + 5 * 60000) return value.accessToken;
+  return renewOnce(entry);
+}
+
+// Called from the worker's sampling loop. Renews grants that expire soon; failures are returned, not thrown.
+async function renewExpiring() {
+  if (!client()) return [];
+  const due = await VaultEntry.find({ 'github.expiresAt': { $ne: null, $lte: new Date(Date.now() + 15 * 60000) } }).select('+encrypted');
+  const failed = [];
+  for (const entry of due) {
+    try { await renewOnce(entry); } catch (failure) { failed.push(entry.name + ': ' + failure.message); }
+  }
+  return failed;
+}
+
+module.exports = { status, start, complete, disconnect, callbackUri, accessToken, renewExpiring, parse };

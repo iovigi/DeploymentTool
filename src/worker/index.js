@@ -14,6 +14,7 @@ const Pipeline = require('../models/Pipeline');
 const { runOperation, deploy } = require('./jobs');
 const { loadPipelines, summarize } = require('../services/pipeline.schema');
 const { invoke, checkHttp, configuredProbe } = require('./windows');
+const github = require('../services/github-oauth.service');
 
 const logError = error => console.error(error.name, error.code || '');
 let stopping = false;
@@ -146,7 +147,8 @@ async function start() {
   let monitoring;
   const sample = () => {
     if (!monitoring) {
-      monitoring = Promise.allSettled([snapshot(), syncPipelines()])
+      monitoring = Promise.allSettled([snapshot(), syncPipelines(), github.renewExpiring()
+        .then(failed => failed.forEach(item => console.error('GitHub token renewal failed:', item)))])
         .then(results => results.forEach(item => item.status === 'rejected' && logError(item.reason)))
         .finally(() => { monitoring = null; });
     }

@@ -46,7 +46,7 @@ For a first installation, an upgrade, or a rollback on Windows Server, follow th
 | `JWT_SECRET` | Dashboard | Random secret with at least 32 characters. |
 | `JWT_EXPIRES_IN` | Dashboard | Bearer token lifetime. Defaults to `8h`. |
 | `GITHUB_WEBHOOK_SECRET` | Dashboard | Shared secret used to verify GitHub Actions webhooks. Leave unset to disable the endpoint. |
-| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | Dashboard | GitHub OAuth App for [Connect GitHub](#connect-github) under Vault. Requires `PUBLIC_ORIGIN`. |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | Dashboard and worker | GitHub OAuth App for [Connect GitHub](#connect-github) under Vault. The dashboard needs `PUBLIC_ORIGIN`; the worker uses them to renew expiring tokens. |
 | `PUBLIC_ORIGIN` | Dashboard | Canonical HTTPS origin without a trailing slash. Used by browser sign-in and cross-site request protection. When blank, dashboard requests use the HTTPS request host. Browser-origin MCP requests require an explicit value. |
 | `AUTH_ALLOW_INSECURE_LOOPBACK` | Dashboard | Local non-production development only. Set to `true` and visit `http://127.0.0.1:3000`. Numeric-port listeners bind to loopback in this mode. |
 | `AUTH_TRUST_PROXY` | Dashboard | Optional IP address or comma-separated CIDRs for a trusted TCP reverse proxy that overwrites forwarded client addresses. Leave unset for direct connections and standard iisnode named-pipe hosting. |
@@ -145,8 +145,8 @@ The IIS site and its dedicated pool must exist. Create one under **Sites → New
 
 A super admin can sign in to GitHub from the dashboard instead of copying a token. The resulting OAuth token is sealed into a Vault entry that pipelines reference with `"credential"`.
 
-1. On GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App** (or the same page in an organization's settings). Set the homepage to `PUBLIC_ORIGIN` and the callback URL to `<PUBLIC_ORIGIN>/?github=oauth`. Use an OAuth App, not a GitHub App: GitHub App user tokens expire after eight hours.
-2. Put `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the dashboard `.env` and recycle the dashboard pool.
+1. On GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App** (or the same page in an organization's settings). Set the homepage to `PUBLIC_ORIGIN` and the callback URL to `<PUBLIC_ORIGIN>/?github=oauth`. If the app has user token expiration enabled, GitHub issues 8-hour tokens with a refresh token; the worker renews them automatically.
+2. Put `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the dashboard `.env` and in `worker.env`, then recycle the dashboard pool and restart the worker service.
 3. Open **Vault**. The **GitHub accounts** panel lists Git credentials that pipelines reference but the Vault lacks. Enter that name (or leave it empty for `github-<login>`), click **Connect GitHub** and approve access. For organization repositories, grant the organization on the GitHub consent screen, or have an owner approve the app.
 
 The app requests the `repo` scope, which GitHub requires for reading private repositories. The sign-in uses PKCE and a single-use state bound to the signed-in user, and it can only start and finish in a browser session; Bearer and MCP tokens are refused. A GitHub sign-in never overwrites a database or SMTP secret, or a secret bound into a site's environment. **Disconnect** refuses while a pipeline still uses the entry; otherwise it revokes the grant at GitHub and deletes the entry.
