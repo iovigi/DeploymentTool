@@ -14,6 +14,8 @@ const absolute = z.string().max(240).refine(value => /^[a-z]:\\[^<>:"|?*\0]+$/i.
   !value.split('\\').includes('..'), 'Use an absolute local path');
 const branchPattern = z.string().max(200).regex(/^(?:\*|[a-zA-Z0-9_][a-zA-Z0-9_./*-]{0,199})$/, 'Invalid branch pattern');
 const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/);
+const headerName = z.string().regex(/^[A-Za-z0-9-]{1,64}$/).refine(value => !/^(host|content-length|transfer-encoding|connection)$/i.test(value),
+  'This header is set by DeploymentTool');
 const argument = z.string().max(2000).refine(value => !/[\0\r\n]/.test(value), 'Arguments cannot contain line breaks');
 
 const step = z.object({
@@ -44,7 +46,10 @@ const pipeline = z.object({
   shared: z.array(z.object({ path: relative, target: relative, seed: z.boolean().default(true) })).max(20).default([]),
   // Single files kept under baseDir (for example shared/.env.local) and copied into each release before the
   // build steps. With seed, a missing source is taken once from the live site.
-  files: z.array(z.object({ path: relative, source: relative, seed: z.boolean().default(true) })).max(20).default([]),
+  // private: only Administrators, SYSTEM and the pipeline's service accounts may read the file (in shared storage
+  // and in each release), for secrets such as .env that the IIS application pool does not need.
+  files: z.array(z.object({ path: relative, source: relative, seed: z.boolean().default(true), private: z.boolean().default(false) }))
+    .max(20).default([]),
   writable: z.array(relative).max(30).default([]),
   forbiddenFiles: z.array(relative).max(30).default(['.env', '.env.local', '.env.production']),
   requiredFiles: z.array(relative).max(30).default([]),
@@ -54,11 +59,26 @@ const pipeline = z.object({
     variables: z.record(variableName, z.string().max(4000)).default({}),
   }).default({ fromAppPool: false, variables: {} }),
   steps: z.array(step).max(40).default([]),
+  // NSSM-hosted Windows services that run code from the release (APIs, queue workers). After the build they are
+  // stopped, the migrate steps run, they are pointed at the new release and started again, and only then does
+  // the IIS site switch. A failed deployment points them back at what they ran before.
+  services: z.array(z.object({
+    name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, 'Invalid Windows service name'),
+    application: relative,
+    directory: z.union([z.literal(''), relative]).default(''),
+    stopTimeoutSeconds: z.number().int().min(5).max(600).default(120),
+    startTimeoutSeconds: z.number().int().min(5).max(600).default(60),
+  })).max(10).default([]),
+  // Steps that change shared state, such as database migrations: they run after the services stop and before the
+  // new release starts. They are not undone by a rollback, so they must stay compatible with the previous release.
+  migrate: z.array(step).max(10).default([]),
   health: z.object({
     url: z.string().url().refine(value => /^https?:/.test(value), 'Use an HTTP(S) URL'),
     address: z.string().max(45).default('127.0.0.1'),
     status: z.number().int().min(100).max(599).default(200),
     contains: z.string().max(500).optional(),
+    headers: z.record(headerName, z.string().max(500).refine(value => !/[\r\n\0]/.test(value), 'Invalid header value'))
+      .refine(value => Object.keys(value).length <= 10, 'At most 10 headers').default({}),
     timeoutSeconds: z.number().int().min(10).max(900).default(180),
   }).optional(),
   verify: z.array(step).max(20).default([]),
@@ -80,6 +100,8 @@ const pipeline = z.object({
       ctx.addIssue({ code: 'custom', path: [field, index, key], message: 'Persistent data must live outside the releases folder' });
     }
   }
+  const names = value.services.map(item => item.name.toLowerCase());
+  if (new Set(names).size !== names.length) ctx.addIssue({ code: 'custom', path: ['services'], message: 'Each service can be listed once' });
   if (!value.branches.some(pattern => branchMatches([pattern], value.defaultBranch))) {
     ctx.addIssue({ code: 'custom', path: ['defaultBranch'], message: 'defaultBranch must match an allowed branch pattern' });
   }
@@ -147,6 +169,7 @@ function summarize(definition) {
     usesCredential: Boolean(definition.credential),
     credential: definition.credential || null,
     steps: definition.steps.map(item => item.name), verify: definition.verify.map(item => item.name),
+    migrate: definition.migrate.map(item => item.name), services: definition.services.map(item => item.name),
     health: definition.health ? new URL(definition.health.url).origin + new URL(definition.health.url).pathname : null,
     rollbackOnFailure: definition.rollbackOnFailure,
   };

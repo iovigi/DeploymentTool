@@ -296,3 +296,71 @@ test('persistent files are seeded once from the live site and copied into each r
   assert.equal(pipeline.liveRootOf('C:\\Projects\\site', 'src'), null);
   assert.equal(pipeline.liveRootOf('C:\\Projects\\site', ''), 'C:\\Projects\\site');
 });
+
+test('services and migrate steps validate, and the summary shows names only', () => {
+  const definition = parsePipeline(valid({
+    services: [{ name: 'demo-api', application: '.venv\\Scripts\\python.exe' }, { name: 'demo-worker', application: '.venv\\Scripts\\python.exe', directory: 'worker' }],
+    migrate: [{ name: 'Migrate database', run: 'python.exe', args: ['-m', 'alembic', 'upgrade', 'head'] }],
+    health: { url: 'http://demo.example.com/api/health', headers: { 'X-Forwarded-Proto': 'https' } },
+  }));
+  assert.equal(definition.services[0].stopTimeoutSeconds, 120);
+  assert.deepEqual(definition.health.headers, { 'X-Forwarded-Proto': 'https' });
+  const summary = summarize({ ...definition, file: 'demo.json' });
+  assert.deepEqual(summary.services, ['demo-api', 'demo-worker']);
+  assert.deepEqual(summary.migrate, ['Migrate database']);
+  assert.ok(!JSON.stringify(summary).includes('python.exe') && !JSON.stringify(summary).includes('alembic'));
+  const targets = pipeline.serviceTargets(definition, 'C:\\Sites\\Demo\\releases\\r1');
+  assert.equal(targets[0].application, 'C:\\Sites\\Demo\\releases\\r1\\.venv\\Scripts\\python.exe');
+  assert.equal(targets[0].directory, 'C:\\Sites\\Demo\\releases\\r1');
+  assert.equal(targets[1].directory, 'C:\\Sites\\Demo\\releases\\r1\\worker');
+  const bad = [
+    { services: [{ name: 'a b', application: 'x.exe' }] },
+    { services: [{ name: 'svc', application: 'C:\\Windows\\x.exe' }] },
+    { services: [{ name: 'svc', application: '..\\x.exe' }] },
+    { services: [{ name: 'Svc', application: 'x.exe' }, { name: 'svc', application: 'y.exe' }] },
+    { health: { url: 'http://demo.example.com/', headers: { Host: 'evil.example.com' } } },
+    { health: { url: 'http://demo.example.com/', headers: { 'X-A': 'a\r\nX-B: b' } } },
+  ];
+  for (const overrides of bad) assert.throws(() => parsePipeline(valid(overrides)), undefined, JSON.stringify(overrides));
+});
+
+test('health checks send the configured headers but keep their own Host', async t => {
+  const http = require('node:http');
+  let seen;
+  const server = http.createServer((req, res) => { seen = req.headers; res.end('{"ok":true}'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const result = await pipeline.checkHealth({
+    url: `http://demo.example.com:${port}/api/health`, address: '127.0.0.1', status: 200, contains: '"ok":true',
+    headers: { 'X-Forwarded-Proto': 'https' },
+  }, value => value);
+  assert.ok(result.ok, result.detail);
+  assert.equal(seen['x-forwarded-proto'], 'https');
+  assert.equal(seen.host, `demo.example.com:${port}`);
+});
+
+test('private persistent files are readable only by Administrators and SYSTEM', { skip: process.platform !== 'win32' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const release = path.join(root, 'releases', 'r1');
+  fs.mkdirSync(path.join(root, 'shared'), { recursive: true });
+  fs.mkdirSync(release, { recursive: true });
+  fs.writeFileSync(path.join(root, 'shared', 'app.env'), 'SECRET=1');
+  const definition = parsePipeline(valid({ baseDir: root, files: [{ path: '.env', source: 'shared\\app.env', private: true }] }));
+  await pipeline.placeFiles(definition, root, release, null, () => {});
+  assert.equal(fs.readFileSync(path.join(release, '.env'), 'utf8'), 'SECRET=1');
+  for (const file of [path.join(release, '.env'), path.join(root, 'shared', 'app.env')]) {
+    const acl = execFileSync('icacls.exe', [file], { encoding: 'utf8' });
+    const entries = acl.replace(file, '').split(/\r?\n/).slice(0, -2).join('\n');
+    assert.ok(!/\(I\)/.test(entries), `inheritance removed: ${acl}`);
+    assert.ok(!/Everyone|Users|Authenticated/i.test(entries), `only administrators and SYSTEM: ${acl}`);
+  }
+});
+
+test('service operations refuse services that are not hosted by NSSM', { skip: process.platform !== 'win32' }, async () => {
+  const { invoke } = require('../src/worker/windows');
+  await assert.rejects(invoke('services.ps1', { action: 'inspect', services: ['W32Time'] }), /not hosted by NSSM/);
+  await assert.rejects(invoke('services.ps1', { action: 'inspect', services: ['dt-missing-service-xyz'] }), /was not found/);
+  await assert.rejects(invoke('services.ps1', { action: 'inspect', services: ['bad name'] }), /Invalid service name/);
+});

@@ -1,7 +1,8 @@
 # IIS operations for release pipelines. Reads one JSON request from stdin and writes one JSON result.
 # Actions:
 #   inspect  { site, withEnvironment }            -> pool, current root path, identity, optional pool variables
-#   prepare  { release, baseDir, appPoolName, shared[{link,target}], writable[], serveDir } -> junctions + ACLs
+#   prepare  { release, baseDir, appPoolName, shared[{link,target}], writable[], serveDir, readers[], privateFiles[] }
+#            -> junctions + ACLs; readers (service accounts) get read access to the release and its private files
 #   activate { site, appPoolName, expected, path } -> switch the root virtual directory and recycle the pool
 param([switch]$ShowDiagnostic)
 $ErrorActionPreference = 'Stop'
@@ -119,6 +120,18 @@ try {
                 Grant-Access $target $account 'M'
             }
             Grant-Access $release $account 'RX'
+            foreach ($reader in @($request.readers)) {
+                if (!$reader) { continue }
+                if ($reader -notmatch '^[A-Za-z0-9 ._-]{1,64}\\[A-Za-z0-9 ._$-]{1,80}$') { Fail 'Invalid service account name' }
+                Grant-Access $release $reader 'RX'
+                foreach ($relative in @($request.privateFiles)) {
+                    if (!$relative) { continue }
+                    $file = Get-FullPath (Join-Path $release $relative)
+                    Assert-Inside $file $release
+                    $output = & "$env:SystemRoot\System32\icacls.exe" $file /grant ("{0}:(R)" -f $reader) /C /Q 2>&1
+                    if ($LASTEXITCODE -ne 0) { Fail "Could not grant read access on $relative ($($output | Select-Object -Last 1))" }
+                }
+            }
             foreach ($relative in @($request.writable)) {
                 if (!$relative) { continue }
                 $dir = Get-FullPath (Join-Path $release $relative)

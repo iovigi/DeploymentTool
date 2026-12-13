@@ -546,7 +546,9 @@ async function openPipelineDeploy(siteId, siteName) {
     document.getElementById('pipeline-summary').textContent =
       `${pipeline.repository} → ${pipeline.baseDir}\\releases · keeps ${pipeline.keepReleases} releases${pipeline.rollbackOnFailure ? ' · automatic rollback' : ''}`;
     document.getElementById('pipeline-steps').innerHTML = [
-      'Fetch and export the commit', ...pipeline.steps, 'Link shared folders and set permissions', 'Switch IIS and recycle the pool',
+      'Fetch and export the commit', ...pipeline.steps, 'Link shared folders and set permissions',
+      ...((pipeline.services || []).length ? [`Stop services: ${pipeline.services.join(', ')}`] : []), ...(pipeline.migrate || []),
+      ...((pipeline.services || []).length ? ['Start the services from the new release'] : []), 'Switch IIS and recycle the pool',
       ...(pipeline.health ? [`Health check ${pipeline.health}`] : []), ...pipeline.verify,
     ].map(step => `<li>${escHtml(step)}</li>`).join('');
   }).catch(err => showError(err.message));

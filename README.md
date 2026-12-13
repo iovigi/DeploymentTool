@@ -115,9 +115,10 @@ A release pipeline delivers a site from Git to IIS with a full build, the way yo
 3. Optionally copies reusable folders such as `node_modules` from the serving release when the listed inputs (`package-lock.json`) are byte-identical, and skips the matching install step.
 4. Runs the build `steps` in the release with the worker's identity. With `environment.fromAppPool` the steps receive the site pool's environment variables, so builds and migrations use the same configuration as the running site. The worker's own settings are never passed to steps. Step output streams to the deployment log with secret-looking values masked.
 5. Checks `requiredFiles`, links `shared` folders (persistent data such as uploads, kept outside releases) with directory junctions, grants the pool identity read access to the release and modify access to `writable` folders.
-6. Switches the site's root physical path to the release (or its `serve` subfolder) and recycles the pool. Only this site's root path changes. Bindings, other virtual directories and filtering stay as configured.
-7. Waits for the `health` URL, requested through the local IIS `address` with the real host name and certificate validation, then runs the `verify` steps. If either fails, the previous path is restored and checked again, and the deployment is marked failed and rolled back.
-8. Records the new path on the site and removes old releases beyond `keepReleases`. The serving and previous releases are always kept. Shared junctions are unlinked before a release is deleted, so persistent data is never removed.
+6. When the pipeline lists `services` (NSSM-hosted Windows services such as an API or queue workers), stops them, runs the `migrate` steps (for example database migrations), points each service's program and working folder at the new release and starts them again. Without services, `migrate` steps simply run here.
+7. Switches the site's root physical path to the release (or its `serve` subfolder) and recycles the pool. Only this site's root path changes. Bindings, other virtual directories and filtering stay as configured.
+8. Waits for the `health` URL, requested through the local IIS `address` with the real host name, any configured `headers` and certificate validation, then runs the `verify` steps. If either fails, the services go back to the program and folder they ran before, the previous path is restored and checked again, and the deployment is marked failed and rolled back. A failure after the services stopped but before the switch restores the services the same way.
+9. Records the new path on the site and removes old releases beyond `keepReleases`. The serving and previous releases are always kept. Shared junctions are unlinked before a release is deleted, so persistent data is never removed.
 
 Deployments run in their own worker lane, one at a time, so branch listings and other jobs keep working during a long build. A failed build before the switch removes its unfinished release and leaves the site untouched.
 
@@ -168,6 +169,7 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
   "keepReleases": 3,
   "shared": [{ "path": "public/uploads", "target": "data/uploads" }],   // junction release\path -> baseDir\target
   "files": [{ "path": ".env.local", "source": "shared/.env.local" }],   // copied into each release before the build
+                                                   // "private": true -> readable only by Administrators, SYSTEM and the service accounts
   "writable": [".next/cache"],
   "forbiddenFiles": [".env", ".env.local"],
   "requiredFiles": ["server.js", "web.config"],
@@ -178,7 +180,10 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
     { "name": "Back up database", "powershell": "shop-backup.ps1", "args": ["{release}"] },
     { "name": "Build", "run": "npm.cmd", "args": ["run", "build"], "timeoutMinutes": 45 }
   ],
-  "health": { "url": "https://shop.example.com/api/health", "address": "127.0.0.1", "status": 200, "contains": "\"ok\":true", "timeoutSeconds": 180 },
+  "services": [{ "name": "shop-api", "application": ".venv/Scripts/python.exe", "directory": "" }],   // NSSM services
+  "migrate": [{ "name": "Migrate", "run": "{release}\.venv\Scripts\python.exe", "args": ["-m", "alembic", "upgrade", "head"] }],
+  "health": { "url": "https://shop.example.com/api/health", "address": "127.0.0.1", "status": 200, "contains": "\"ok\":true",
+              "headers": { "X-Forwarded-Proto": "https" }, "timeoutSeconds": 180 },
   "verify": [{ "name": "Smoke test", "run": "node.exe", "args": ["scripts/smoke.mjs", "127.0.0.1"] }],
   "rollbackOnFailure": true
 }
@@ -190,6 +195,9 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
 - `run` is an executable name resolved through `Path`, or an absolute path. Arguments are passed without a shell. `.cmd` and `.bat` programs run through `cmd.exe` and refuse arguments containing quotes or `%`. `powershell` runs a `.ps1` file from `PIPELINES_DIR`. Steps run in the release root unless `cwd` names a subfolder.
 - Placeholders in `args`, `env` values and `environment.variables`: `{release}`, `{baseDir}`, `{commit}`, `{sha7}`, `{branch}`, `{site}`, `{timestamp}`, `{previousRelease}`, `{pipelinesDir}`. Steps also receive `DT_RELEASE`, `DT_COMMIT`, `DT_BRANCH`, `DT_SITE`, `DT_BASE_DIR` and `DT_PREVIOUS_RELEASE`.
 - Each step has a timeout (default 30, maximum 180 minutes). On timeout the worker ends the step's process tree.
+- **Services.** Each entry names an existing Windows service hosted by [NSSM](https://nssm.cc). `application` and `directory` are paths inside the release; a deployment changes only the service's NSSM `Application` and `AppDirectory` values, so its arguments, environment, log files, start mode and account stay as configured. Services running as LocalSystem are refused: give each one its own account first, for example a virtual account (`sc.exe config <name> obj= "NT SERVICE\<name>"`), and grant it what the program needs outside the release (data and log folders, the Python or Node installation). The service accounts get read access to every release and to its `private` files. `stopTimeoutSeconds` (default 120) and `startTimeoutSeconds` (default 60) bound each stop and start; a service that stops again within 5 seconds of starting fails the deployment.
+- **Migrate steps** run while the services are stopped and the old release still serves the site. A rollback does not undo them, so every migration must keep working with the previous release (add columns and tables first, remove them in a later release).
+- `health.headers` adds request headers such as `X-Forwarded-Proto: https` for sites that redirect plain HTTP unless a proxy marks the request as HTTPS. `Host` and connection headers cannot be overridden.
 - To move an existing in-place site to releases, create its pipeline with a `baseDir` next to the current folder. The first deployment builds a release, switches IIS to it and keeps the old folder as the rollback target. It is never deleted by cleanup.
 
 ## Import an existing IIS site

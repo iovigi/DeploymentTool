@@ -231,6 +231,12 @@ function liveRootOf(physicalPath, serve) {
 }
 
 // Copies the pipeline's persistent files into the release. A missing source is seeded once from the live site.
+// Removes inherited access so only Administrators and SYSTEM can open the file (well-known SIDs, any language).
+async function restrictFile(file) {
+  await execFileAsync(path.join(windows, 'System32', 'icacls.exe'),
+    [file, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(F)', '*S-1-5-18:(F)', '/Q'], { windowsHide: true, timeout: 60000 });
+}
+
 async function placeFiles(definition, baseDir, release, liveRoot, log) {
   for (const item of definition.files) {
     const source = path.join(baseDir, item.source);
@@ -247,7 +253,15 @@ async function placeFiles(definition, baseDir, release, liveRoot, log) {
     if (!fsSync.existsSync(source)) throw new Error(`Persistent file ${item.source} is missing under ${baseDir}`);
     const destination = path.join(release, item.path);
     await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.copyFile(source, destination);
+    if (item.private) {
+      // Lock the file down while it is still empty, so its content is never readable through inherited access.
+      await restrictFile(source);
+      await fs.writeFile(destination, '', { flag: 'wx' });
+      await restrictFile(destination);
+      await fs.writeFile(destination, await fs.readFile(source));
+    } else {
+      await fs.copyFile(source, destination);
+    }
   }
   if (definition.files.length) log(`Placed ${definition.files.length} persistent file(s) in the release`);
 }
@@ -314,7 +328,8 @@ function checkHealth(health, redact) {
   return new Promise(resolve => {
     const request = client.request({
       hostname: health.address, port: url.port || (url.protocol === 'https:' ? 443 : 80), path: url.pathname + url.search,
-      method: 'GET', agent: false, headers: { Host: url.host, 'Cache-Control': 'no-cache', 'User-Agent': 'DeploymentTool-Pipeline' },
+      method: 'GET', agent: false,
+      headers: { ...(health.headers || {}), Host: url.host, 'Cache-Control': 'no-cache', 'User-Agent': 'DeploymentTool-Pipeline' },
       ...(url.protocol === 'https:' && { servername: url.hostname }), signal: AbortSignal.timeout(20000),
     }, response => {
       let body = '';
@@ -379,6 +394,30 @@ async function runStep(step, context) {
   log(`✔ ${step.name} (${Math.round((Date.now() - started) / 1000)}s)`);
 }
 
+/* ---------- Windows services ---------- */
+
+function serviceTargets(definition, release) {
+  return definition.services.map(item => ({
+    name: item.name, timeoutSeconds: item.stopTimeoutSeconds,
+    application: path.join(release, item.application), directory: path.join(release, item.directory || '.'),
+  }));
+}
+
+// Puts every service back on the program and folder it ran before, and starts the ones that were running.
+async function restoreServices(previous, definition, log) {
+  const settings = Object.fromEntries(definition.services.map(item => [item.name.toLowerCase(), item]));
+  const all = previous.map(item => ({ name: item.name, timeoutSeconds: settings[item.name.toLowerCase()].stopTimeoutSeconds }));
+  await invoke('services.ps1', { action: 'stop', services: all }, { timeout: 15 * 60000 });
+  await invoke('services.ps1', {
+    action: 'configure', restore: true,
+    services: previous.map(item => ({ name: item.name, application: item.application, directory: item.directory })),
+  });
+  const running = previous.filter(item => item.state === 'Running')
+    .map(item => ({ name: item.name, timeoutSeconds: settings[item.name.toLowerCase()].startTimeoutSeconds }));
+  if (running.length) await invoke('services.ps1', { action: 'start', services: running }, { timeout: 15 * 60000 });
+  log(`Services restored to their previous program and folder: ${previous.map(item => item.name).join(', ')}`);
+}
+
 async function runPipeline(deployment, site, definition, log, update) {
   if (isProtected(site.name, site.appPoolName || '')) throw new Error('This IIS site or pool is protected');
   const branch = deployment.branch || definition.defaultBranch;
@@ -403,6 +442,11 @@ async function runPipeline(deployment, site, definition, log, update) {
   const poolEnv = iis.environment || {};
   const redact = redactor({ ...poolEnv, ...definition.environment.variables });
   log(`Pipeline ${definition.file}: site ${iis.site}, pool ${iis.appPoolName}, currently serving ${iis.physicalPath}`);
+  // Checked before anything is built: each service exists, is hosted by NSSM and does not run as LocalSystem.
+  const previousServices = definition.services.length
+    ? (await invoke('services.ps1', { action: 'inspect', services: definition.services.map(item => item.name) })).services
+    : [];
+  for (const item of previousServices) log(`Service ${item.name} (${item.account}, ${item.state}) runs ${item.application} in ${item.directory}`);
 
   await update({ stage: 'fetch' });
   log(`Fetching ${definition.repository} (${branch})`);
@@ -420,6 +464,8 @@ async function runPipeline(deployment, site, definition, log, update) {
   await update({ stage: 'export', releasePath: target, previousPath: iis.physicalPath, resolvedCommit: commit });
   await fs.mkdir(release, { recursive: true });
   let activated = false;
+  let servicesTouched = false;
+  let migrated = false;
   try {
     const archive = path.join(workDir(), 'tmp', `${releaseName}.tar`);
     await fs.mkdir(path.dirname(archive), { recursive: true });
@@ -478,8 +524,30 @@ async function runPipeline(deployment, site, definition, log, update) {
     await invoke('pipeline.ps1', {
       action: 'prepare', release, baseDir, appPoolName: iis.appPoolName, serveDir: target,
       shared: definition.shared.map(item => ({ link: item.path, target: item.target })), writable: definition.writable,
+      readers: [...new Set(previousServices.map(item => item.account))],
+      privateFiles: definition.files.filter(item => item.private).map(item => item.path),
     }, { timeout: 20 * 60000 });
-    log('Linked shared folders and granted the application pool access');
+    log(`Linked shared folders and granted the application pool${previousServices.length ? ' and the service accounts' : ''} access`);
+
+    if (previousServices.length) {
+      await update({ stage: 'stop-services' });
+      servicesTouched = true;
+      await invoke('services.ps1', { action: 'stop', services: serviceTargets(definition, release) }, { timeout: 15 * 60000 });
+      log(`Stopped ${definition.services.map(item => item.name).join(', ')}`);
+    }
+    if (definition.migrate.length) {
+      await update({ stage: 'migrate' });
+      migrated = true;
+      for (const step of definition.migrate) await runStep(step, context);
+    }
+    if (previousServices.length) {
+      await update({ stage: 'start-services' });
+      await invoke('services.ps1', { action: 'configure', baseDir, services: serviceTargets(definition, release) });
+      await invoke('services.ps1', {
+        action: 'start', services: definition.services.map(item => ({ name: item.name, timeoutSeconds: item.startTimeoutSeconds })),
+      }, { timeout: 15 * 60000 });
+      log(`Started ${definition.services.map(item => item.name).join(', ')} from ${release}`);
+    }
 
     await update({ stage: 'activate' });
     await invoke('pipeline.ps1', { action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: iis.physicalPath, path: target });
@@ -490,7 +558,16 @@ async function runPipeline(deployment, site, definition, log, update) {
     if (definition.health) await waitForHealth(definition.health, log, redact);
     for (const step of definition.verify) await runStep(step, context);
   } catch (error) {
+    if (migrated) log('WARNING: migrate steps ran and are not undone; the previous release runs against the migrated state');
     if (!activated) {
+      if (servicesTouched) {
+        log('ERROR: ' + error.message);
+        await update({ stage: 'rollback' });
+        try { await restoreServices(previousServices, definition, log); } catch (restoreError) {
+          log('CRITICAL: restoring the services failed: ' + restoreError.message + ' - inspect them now');
+          throw new Error('Deployment failed and the services could not be restored: ' + error.message);
+        }
+      }
       await removeRelease(release, definition).catch(() => log(`WARNING: could not remove failed release ${releaseName}`));
       throw error;
     }
@@ -499,6 +576,7 @@ async function runPipeline(deployment, site, definition, log, update) {
     await update({ stage: 'rollback' });
     log(`Rolling back to ${iis.physicalPath}`);
     try {
+      if (servicesTouched) await restoreServices(previousServices, definition, log);
       await invoke('pipeline.ps1', { action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: target, path: iis.physicalPath });
       if (definition.health) await waitForHealth(definition.health, log, redact);
       await update({ rolledBack: true });
@@ -528,5 +606,5 @@ async function pipelineRefs({ id, branch }) {
 
 module.exports = {
   runPipeline, pipelineRefs, listRefs, resolveCommit, fetchMirror, releaseOf, pruneReleases, redactor, quoteCmd,
-  substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared, GIT_FLAGS,
+  substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared, GIT_FLAGS, serviceTargets, checkHealth,
 };
