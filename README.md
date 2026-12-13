@@ -46,6 +46,7 @@ For a first installation, an upgrade, or a rollback on Windows Server, follow th
 | `JWT_SECRET` | Dashboard | Random secret with at least 32 characters. |
 | `JWT_EXPIRES_IN` | Dashboard | Bearer token lifetime. Defaults to `8h`. |
 | `GITHUB_WEBHOOK_SECRET` | Dashboard | Shared secret used to verify GitHub Actions webhooks. Leave unset to disable the endpoint. |
+| `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` | Dashboard | GitHub OAuth App for [Connect GitHub](#connect-github) under Vault. Requires `PUBLIC_ORIGIN`. |
 | `PUBLIC_ORIGIN` | Dashboard | Canonical HTTPS origin without a trailing slash. Used by browser sign-in and cross-site request protection. When blank, dashboard requests use the HTTPS request host. Browser-origin MCP requests require an explicit value. |
 | `AUTH_ALLOW_INSECURE_LOOPBACK` | Dashboard | Local non-production development only. Set to `true` and visit `http://127.0.0.1:3000`. Numeric-port listeners bind to loopback in this mode. |
 | `AUTH_TRUST_PROXY` | Dashboard | Optional IP address or comma-separated CIDRs for a trusted TCP reverse proxy that overwrites forwarded client addresses. Leave unset for direct connections and standard iisnode named-pipe hosting. |
@@ -131,7 +132,7 @@ From an elevated PowerShell in the DeploymentTool checkout on the worker machine
 npm run pipeline -- templates                       # nextjs-iisnode, node-iisnode, static-site, dotnet-publish
 npm run pipeline -- new --template nextjs-iisnode --site "shop.example.com" `
   --repo https://github.com/example/shop.git --host shop.example.com --base C:\Sites\shop --credential github-example
-# For a private repository, store a read token for the worker (piped, never shown):
+# For a private repository, use Vault → Connect GitHub in the dashboard (see below), or pipe a token:
 Get-Content C:\Secure\token.txt | npm run pipeline -- credential --name github-example
 npm run pipeline -- register --site "shop.example.com"   # if the IIS site is not registered yet
 npm run pipeline -- check                                 # validates files, IIS site, registration and credential
@@ -139,6 +140,16 @@ npm run pipeline -- deploy --site "shop.example.com" --branch main   # or use th
 ```
 
 The IIS site and its dedicated pool must exist. Create one under **Sites → New Site** or in IIS. Review the generated file before the first deployment. The worker re-reads it for every deployment and publishes a summary to the dashboard every 30 seconds. To retire a pipeline, delete its file. Existing releases stay on disk.
+
+### Connect GitHub
+
+A super admin can sign in to GitHub from the dashboard instead of copying a token. The resulting OAuth token is sealed into a Vault entry that pipelines reference with `"credential"`.
+
+1. On GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App** (or the same page in an organization's settings). Set the homepage to `PUBLIC_ORIGIN` and the callback URL to `<PUBLIC_ORIGIN>/?github=oauth`. Use an OAuth App, not a GitHub App: GitHub App user tokens expire after eight hours.
+2. Put `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the dashboard `.env` and recycle the dashboard pool.
+3. Open **Vault**. The **GitHub accounts** panel lists Git credentials that pipelines reference but the Vault lacks. Enter that name (or leave it empty for `github-<login>`), click **Connect GitHub** and approve access. For organization repositories, grant the organization on the GitHub consent screen, or have an owner approve the app.
+
+The app requests the `repo` scope, which GitHub requires for reading private repositories. The sign-in uses PKCE and a single-use state bound to the signed-in user, and it can only start and finish in a browser session; Bearer and MCP tokens are refused. A GitHub sign-in never overwrites a database or SMTP secret, or a secret bound into a site's environment. **Disconnect** refuses while a pipeline still uses the entry; otherwise it revokes the grant at GitHub and deletes the entry.
 
 The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` for the database and Vault key.
 
@@ -263,6 +274,9 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | PUT | `/api/sites/:id/secrets` | Super admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
 | GET / POST | `/api/deployments` | Deployment history (without logs) / queue `{ "siteId": "...", "gitRef": "main" }`, or for a release pipeline `{ "siteId": "...", "branch": "main", "commit": "<optional sha>" }`. |
 | GET | `/api/deployments/:id`, `/api/deployments/:id/stream` | Result or SSE logs with a bearer header. |
+| GET | `/api/management/github` | Super admin. GitHub sign-in availability, connected accounts with the pipelines using them, and missing pipeline credentials. |
+| POST | `/api/management/github/oauth/start`, `.../oauth/complete` | Super admin, browser session only. Start (optional `{ "name" }`) and finish GitHub sign-in. |
+| DELETE | `/api/management/github/:name` | Super admin. Revoke and remove a GitHub connection that no pipeline uses. |
 | GET / POST | `/api/management/vault` | Super admin. List metadata / queue `{ "name": "orders-db", "kind": "database", "value": "..." }`. |
 | GET | `/api/management/server` | Super admin. Read a full server snapshot. |
 | POST | `/api/management/iis/restart` | Super admin. Queue restart with `{ "confirm": true }`. |

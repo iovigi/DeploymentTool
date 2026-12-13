@@ -133,6 +133,7 @@ function summarize(definition) {
     repository: definition.repository, defaultBranch: definition.defaultBranch, branches: definition.branches,
     baseDir: definition.baseDir, serve: definition.serve, keepReleases: definition.keepReleases,
     usesCredential: Boolean(definition.credential),
+    credential: definition.credential || null,
     steps: definition.steps.map(item => item.name), verify: definition.verify.map(item => item.name),
     health: definition.health ? new URL(definition.health.url).origin + new URL(definition.health.url).pathname : null,
     rollbackOnFailure: definition.rollbackOnFailure,

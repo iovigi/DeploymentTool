@@ -98,6 +98,9 @@ function showApp() {
   if (superAdmin() && cloudflareReturn) {
     navigate('dnsPage');
     finishCloudflareSignIn();
+  } else if (superAdmin() && githubReturn) {
+    navigate('vaultPage');
+    finishGitHubSignIn();
   } else navigate(location.pathname === '/mcp-connect.html' ? 'mcpConnections' : 'dashboard');
 }
 
@@ -1095,17 +1098,86 @@ async function operations() {
   refresh();
 }
 
+let githubReturn;
+const githubQuery = new URLSearchParams(location.search);
+if (githubQuery.get('github') === 'oauth') {
+  githubReturn = githubQuery;
+  history.replaceState(null, '', location.pathname);
+}
+
+async function finishGitHubSignIn() {
+  const params = githubReturn;
+  githubReturn = null;
+  if (params.has('error')) toast('GitHub sign-in was cancelled or declined.', 'error');
+  else {
+    try {
+      const result = await api('POST', '/management/github/oauth/complete', { state: params.get('state'), code: params.get('code') });
+      toast(`GitHub account ${result.login} connected as Vault entry "${result.name}"`);
+    } catch (error) { toast(error.message, 'error'); }
+  }
+  if (state.page === 'vaultPage') vaultPage();
+}
+
+function githubPanel(status) {
+  const cell = value => `<td class="px-2 py-2 align-top">${escHtml(value)}</td>`;
+  const accounts = status.accounts.length ? `<div class="overflow-auto"><table class="w-full text-left text-sm">
+      <thead class="text-slate-500"><tr>${['Vault entry', 'GitHub account', 'Used by pipelines', 'Connected by', 'Updated', '']
+        .map(header => `<th class="p-2">${escHtml(header)}</th>`).join('')}</tr></thead>
+      <tbody class="divide-y divide-slate-100">${status.accounts.map(account => `<tr>${cell(account.name)}${cell(account.login)}
+        ${cell(account.usedBy.join(', ') || '—')}${cell(account.connectedBy || '—')}${cell(fmtDate(account.updatedAt))}
+        <td class="px-2 py-2 text-right"><button class="${secondaryButton}" data-action="disconnectGitHub" data-name="${escHtml(account.name)}">Disconnect</button></td></tr>`).join('')}
+      </tbody></table></div>`
+    : '<p class="text-sm text-slate-500">No GitHub account is connected yet.</p>';
+  const missing = status.missing.length ? `<p class="text-sm text-amber-700 mt-3">Release pipelines need these Git credentials: ${status.missing
+    .map(item => `<b>${escHtml(item.name)}</b> (${escHtml(item.sites.join(', '))})`).join('; ')}. Connect GitHub and save it under that name.</p>` : '';
+  const action = status.available ? `<form id="github-connect" class="flex flex-wrap gap-2 items-end mt-4">
+      <label class="block text-sm grow">Save as Vault entry (optional)
+        <input name="name" list="github-names" maxlength="64" placeholder="github-&lt;your login&gt;" value="${escHtml(status.missing[0]?.name || '')}" class="${inputStyle}">
+        <datalist id="github-names">${status.missing.map(item => `<option value="${escHtml(item.name)}">`).join('')}</datalist></label>
+      <button class="${buttonStyle}">Connect GitHub</button></form>`
+    : `<p class="text-sm text-slate-500 mt-3">To enable GitHub sign-in, register a GitHub OAuth App with the callback URL
+      <code>${escHtml(status.callbackUrl || 'https://<dashboard host>/?github=oauth')}</code>, set GITHUB_OAUTH_CLIENT_ID and
+      GITHUB_OAUTH_CLIENT_SECRET in the dashboard .env, then recycle its pool.</p>`;
+  return `<section class="${panelStyle}"><h2 class="font-semibold">GitHub accounts</h2>
+    <p class="text-sm text-slate-500 mb-3">Sign in with GitHub so release pipelines can fetch private repositories. The token is stored encrypted in the Vault and is never shown.</p>
+    ${accounts}${missing}${action}</section>`;
+}
+
 async function vaultPage() {
   const content = document.getElementById('page-content');
   document.getElementById('page-action').innerHTML = `<button class="${buttonStyle}" data-action="openVaultForm">Add or rotate secret</button>`;
   content.textContent = 'Loading…';
   try {
-    const entries = await api('GET', '/management/vault');
+    const [entries, github] = await Promise.all([api('GET', '/management/vault'), api('GET', '/management/github')]);
     if (state.page !== 'vaultPage') return;
-    content.innerHTML = `<div class="${panelStyle}">${entries.length ?
-      table(['Name', 'Type', 'Updated'], entries.map(entry => [entry.name, entry.kind, fmtDate(entry.updatedAt)])) :
-      'No Vault entries yet.'}</div>`;
+    content.innerHTML = `<div class="space-y-4">${githubPanel(github)}<div class="${panelStyle}">${entries.length ?
+      table(['Name', 'Type', 'Updated'], entries.map(entry => [entry.name, entry.github ? 'GitHub sign-in' : entry.kind, fmtDate(entry.updatedAt)])) :
+      'No Vault entries yet.'}</div></div>`;
+    const form = document.getElementById('github-connect');
+    if (form) form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      button.disabled = true;
+      try {
+        const name = form.elements.name.value.trim();
+        const { authorizationUrl } = await api('POST', '/management/github/oauth/start', name ? { name } : {});
+        location.assign(authorizationUrl);
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, 'error');
+      }
+    };
   } catch (err) { if (state.page === 'vaultPage') content.textContent = err.message; }
+}
+
+async function disconnectGitHub(id, name) {
+  if (!confirm(`Disconnect GitHub and delete Vault entry "${name}"? The token is also revoked at GitHub.`)) return;
+  try {
+    const result = await api('DELETE', '/management/github/' + encodeURIComponent(name));
+    toast(result.revoked ? 'GitHub disconnected and the token revoked'
+      : 'GitHub disconnected. If the app is still listed under GitHub Settings, Applications, revoke it there.');
+  } catch (error) { toast(error.message, 'error'); }
+  vaultPage();
 }
 
 function openVaultForm() {
@@ -1254,7 +1326,7 @@ function queueForm(id, path, method, payload) {
 const actions = {
   closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
   showDeploymentLogs, loadRefs, selectScript, openScriptModal, deleteScript, runScript, clearOutput,
-  openUserModal, deleteUser, openVaultForm,
+  openUserModal, deleteUser, openVaultForm, disconnectGitHub,
   serverPage: () => navigate('serverPage'),
   deploymentsPage: () => navigate('deployments'),
   useRef: (_id, _name, element) => { document.getElementById('deploy-ref').value = element.dataset.ref; },

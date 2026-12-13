@@ -14,7 +14,7 @@ app.use((req, res, next) => {
     'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
   });
   if (process.env.NODE_ENV === 'production') res.set('Strict-Transport-Security', 'max-age=31536000');
-  if (req.path.startsWith('/api/') || req.path === '/mcp' || (req.path === '/' && req.query.cloudflare === 'oauth')) {
+  if (req.path.startsWith('/api/') || req.path === '/mcp' || (req.path === '/' && (req.query.cloudflare === 'oauth' || req.query.github === 'oauth'))) {
     res.set('Cache-Control', 'no-store');
   }
   next();
