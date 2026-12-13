@@ -102,10 +102,16 @@ try {
                 $existing = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
                 if ($existing) {
                     if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "Shared path already is a link: $($item.link)" }
-                    if (!$existing.PSIsContainer -or @(Get-ChildItem -LiteralPath $link -Force).Count -gt 0) {
-                        Fail "Shared path exists in the repository with content: $($item.link)"
+                    if (!$existing.PSIsContainer) { Fail "Shared path is a file in the repository: $($item.link)" }
+                    if (@(Get-ChildItem -LiteralPath $link -Force).Count -gt 0) {
+                        # Files the repository ships in a shared folder are added to shared storage when missing.
+                        # Existing shared files always win; nothing in shared storage is overwritten or removed.
+                        & "$env:SystemRoot\System32\robocopy.exe" $link $target /E /XC /XN /XO /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+                        if ($LASTEXITCODE -ge 8) { Fail "Could not merge repository files into shared $($item.target) (robocopy $LASTEXITCODE)" }
+                        Remove-Item -LiteralPath $link -Recurse -Force
+                    } else {
+                        Remove-Item -LiteralPath $link -Force
                     }
-                    Remove-Item -LiteralPath $link -Force
                 }
                 $parent = Split-Path -Parent $link
                 if (![IO.Directory]::Exists($parent)) { $null = [IO.Directory]::CreateDirectory($parent) }

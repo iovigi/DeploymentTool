@@ -171,7 +171,10 @@ test('pipeline sites deploy by branch and commit through REST and MCP', { skip: 
   await mongoose.connect(process.env.DT_TEST_MONGO_URI, { dbName: 'dt_pipeline_' + randomBytes(8).toString('hex') });
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
+  let answer = null;
   t.after(async () => {
+    // Stop the simulated worker before closing the database, or its in-flight query is interrupted.
+    clearInterval(answer);
     await new Promise(resolve => server.close(resolve));
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
@@ -213,11 +216,12 @@ test('pipeline sites deploy by branch and commit through REST and MCP', { skip: 
   assert.ok(list.length === 2 && list.every(item => item.logs === undefined));
 
   // The worker answers commit listings; simulate it so the API returns its result.
-  const answer = setInterval(async () => {
-    const job = await Operation.findOne({ kind: 'pipeline.refs', status: 'pending' }).select('+payload');
-    if (job) await Operation.updateOne({ _id: job._id }, { status: 'success', result: { branch: job.payload.branch || 'main', branches: [], commits: [] } });
+  answer = setInterval(async () => {
+    try {
+      const job = await Operation.findOne({ kind: 'pipeline.refs', status: 'pending' }).select('+payload');
+      if (job) await Operation.updateOne({ _id: job._id }, { status: 'success', result: { branch: job.payload.branch || 'main', branches: [], commits: [] } });
+    } catch { /* the database closes when the test ends */ }
   }, 100);
-  t.after(() => clearInterval(answer));
   assert.equal((await call(`/api/sites/${site.id}/pipeline/refs?branch=release/1.2`, token)).body.branch, 'release/1.2');
 
   const mcp = async (method, params) => (await call('/mcp', token, 'POST', { jsonrpc: '2.0', id: 1, method, params },
