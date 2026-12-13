@@ -79,6 +79,7 @@ const schemas = {
   'site.bind': siteBinding,
   'mail.read': network.mailRead,
   'mail.domain': network.mailDomain,
+  'mail.dkim': network.mailDkim,
   'mail.account': network.mailCreate.extend({ encryptedPassword: z.string().max(3000).optional() }),
   'mail.alias': network.mailAlias,
   'hosts.read': z.object({}),

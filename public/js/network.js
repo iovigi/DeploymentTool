@@ -416,7 +416,21 @@ async function mailPage() {
     try {
       const data = await networkJob('POST', '/mail/read', { ...(domain && { domain }), offset });
       if (!layout.isConnected || request !== generation) return;
+      const dkim = data.dkim || {};
       const listing = domain ? `
+        <section class="${panelStyle}"><h2 class="font-semibold mb-2">DKIM signing</h2>
+          <p class="text-sm text-slate-600 mb-2">${dkim.enabled ? `Outgoing mail is signed with selector <b>${escHtml(dkim.selector || '')}</b>.` :
+            'Outgoing mail is not signed. Enable DKIM so receivers can verify mail from this domain.'}
+            ${dkim.enabled && !dkim.managed ? ' The key is managed outside DeploymentTool; rotate to replace it with a managed key.' : ''}</p>
+          ${dkim.dns ? `<p class="text-sm text-slate-600">Publish this TXT record in DNS (DNS only, not proxied):</p>
+            <label class="block text-sm mt-2">Name<input readonly class="${inputStyle} font-mono" value="${escHtml(dkim.dns.name)}"></label>
+            <label class="block text-sm mt-2">Value<textarea readonly rows="4" class="${inputStyle} font-mono text-xs">${escHtml(dkim.dns.value)}</textarea></label>` : ''}
+          <div class="flex flex-wrap gap-2 mt-3">
+            <button id="dkim-enable" class="${buttonStyle}">${dkim.enabled ? 'Show record / re-apply' : 'Enable DKIM'}</button>
+            ${dkim.enabled ? `<button id="dkim-rotate" class="${secondaryButton}">Rotate key</button>
+              <button id="dkim-disable" class="${secondaryButton}">Disable</button>` : ''}
+          </div>
+        </section>
         <section class="${panelStyle}"><h2 class="font-semibold mb-2">Mailboxes</h2>
           ${data.accounts.length ? actionTable(['Address', 'State', 'Forward to', 'Keep copy'],
             data.accounts.map(account => [account.address, account.active ? 'Enabled' : 'Disabled',
@@ -431,8 +445,9 @@ async function mailPage() {
             '<p class="text-sm text-slate-500">No aliases on this page.</p>'}
         </section>` : `
         <section class="${panelStyle}"><h2 class="font-semibold mb-2">Mail domains</h2>
-          ${data.domains.length ? actionTable(['Domain', 'State'],
-            data.domains.map(item => [item.name, item.active ? 'Enabled' : 'Disabled']),
+          ${data.domains.length ? actionTable(['Domain', 'State', 'DKIM'],
+            data.domains.map(item => [item.name, item.active ? 'Enabled' : 'Disabled',
+              item.dkim?.enabled ? 'Signing (' + (item.dkim.selector || '?') + ')' : 'Off']),
             index => `<button class="text-indigo-700 mr-3" data-open-domain="${index}">Manage</button>
               <button class="text-indigo-700" data-edit-domain="${index}">Edit</button>`) :
             '<p class="text-sm text-slate-500">No mail domains on this page.</p>'}
@@ -461,6 +476,18 @@ async function mailPage() {
         layout.querySelector('#mail-back').onclick = () => { domain = undefined; offset = 0; load(); };
         layout.querySelector('#mail-new-box').onclick = () => mailboxForm();
         layout.querySelector('#mail-new-alias').onclick = () => aliasForm();
+        const dkimJob = async (payload, confirmText) => {
+          if (confirmText && !confirm(confirmText)) return;
+          try {
+            await networkJob('PUT', '/mail/dkim', { domain, ...payload });
+            load();
+          } catch (error) { toast(error.message, 'error'); }
+        };
+        layout.querySelector('#dkim-enable').onclick = () => dkimJob({ enabled: true });
+        layout.querySelector('#dkim-rotate')?.addEventListener('click', () => dkimJob({ enabled: true, rotate: true },
+          'Create a new DKIM key with a new selector? Publish the new TXT record; keep the old record for a few days so mail in transit still verifies.'));
+        layout.querySelector('#dkim-disable')?.addEventListener('click', () => dkimJob({ enabled: false },
+          'Stop signing outgoing mail for this domain? The key is kept and can be re-enabled.'));
         layout.querySelectorAll('[data-mailbox]').forEach(button => button.onclick = () => mailboxForm(data.accounts[button.dataset.mailbox]));
         layout.querySelectorAll('[data-alias]').forEach(button => button.onclick = () => aliasForm(data.aliases[button.dataset.alias]));
       } else {

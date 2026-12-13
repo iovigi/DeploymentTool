@@ -88,6 +88,8 @@ function createMcpServer(user, Server = McpServer) {
     queue('add_iis_binding', 'Add a hostname binding to a managed IIS site while preserving existing bindings',
       'site.bind', service.siteBinding);
     queue('configure_hmail_domain', 'Create or enable or disable an hMailServer domain', 'mail.domain', network.mailDomain);
+    queue('configure_hmail_dkim', 'Enable, disable or rotate DKIM signing for an hMailServer domain. The job result contains the DNS TXT record to publish.',
+      'mail.dkim', network.mailDkim);
     queue('configure_mailbox_forwarding', 'Update an existing mailbox and its forwarding. Use null to remove forwarding.',
       'mail.account', network.mailCreate);
     queue('configure_mail_alias', 'Create or update an hMailServer alias without a mailbox', 'mail.alias', network.mailAlias);

@@ -11,6 +11,7 @@ function queue(kind, payload = req => req.body) {
 
 router.post('/mail/read', queue('mail.read'));
 router.put('/mail/domains', queue('mail.domain'));
+router.put('/mail/dkim', queue('mail.dkim'));
 router.put('/mail/accounts', queue('mail.account'));
 router.put('/mail/aliases', queue('mail.alias'));
 router.post('/hosts/read', queue('hosts.read', () => ({})));

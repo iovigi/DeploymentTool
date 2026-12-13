@@ -46,6 +46,14 @@ function Get-MailboxSummary($account) {
     }
 }
 
+function Get-DkimSummary($domain) {
+    @{
+        enabled = [bool]$domain.DKIMSignEnabled
+        selector = [string]$domain.DKIMSelector
+        keyFile = [string]$domain.DKIMPrivateKeyFile
+    }
+}
+
 function Get-SmtpListeners($settings) {
     $ports = $settings.TCPIPPorts
     $securityTypes = @('None', 'TLS', 'STARTTLS optional', 'STARTTLS required')
@@ -77,7 +85,7 @@ try {
             if (!$request.domain) {
                 $page = @(for ($i = $offset; $i -lt [Math]::Min($domains.Count, $offset + $limit); $i++) {
                     $item = $domains.Item($i)
-                    @{ name = $item.Name; active = [bool]$item.Active }
+                    @{ name = $item.Name; active = [bool]$item.Active; dkim = (Get-DkimSummary $item) }
                 })
                 $result = @{
                     domains = $page; total = $domains.Count; offset = $offset; limit = $limit
@@ -89,6 +97,7 @@ try {
                 $aliases = $domain.Aliases
                 $result = @{
                     domain = $domain.Name; active = [bool]$domain.Active; offset = $offset; limit = $limit
+                    dkim = (Get-DkimSummary $domain)
                     total = [Math]::Max($accounts.Count, $aliases.Count)
                     accounts = @(for ($i = $offset; $i -lt [Math]::Min($accounts.Count, $offset + $limit); $i++) {
                         Get-MailboxSummary ($accounts.Item($i))
@@ -108,6 +117,21 @@ try {
             $domain.Active = [bool]$request.active
             $null = $domain.Save()
             $result = @{ domain = $domain.Name; active = [bool]$domain.Active }
+        }
+        'dkim' {
+            # The worker generated or located the key file under its protected DKIM folder before calling this.
+            if (!$domain) { Fail 'Create the mail domain before configuring DKIM' }
+            if ($request.enabled) {
+                if (!$request.keyFile -or !(Test-Path -LiteralPath $request.keyFile)) { Fail 'The DKIM key file is missing' }
+                $domain.DKIMPrivateKeyFile = [string]$request.keyFile
+                $domain.DKIMSelector = [string]$request.selector
+                $domain.DKIMHeaderCanonicalizationMethod = 2 # relaxed
+                $domain.DKIMBodyCanonicalizationMethod = 2   # relaxed
+                $domain.DKIMSigningAlgorithm = 2             # SHA-256
+            }
+            $domain.DKIMSignEnabled = [bool]$request.enabled
+            $null = $domain.Save()
+            $result = @{ domain = $domain.Name; dkim = (Get-DkimSummary $domain) }
         }
         'account' {
             if (!$domain) { Fail 'Create the mail domain before changing mailboxes' }

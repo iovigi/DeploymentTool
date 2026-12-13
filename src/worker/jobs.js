@@ -182,6 +182,7 @@ const operations = {
   },
   'mail.read': settings => network.mail('read', settings),
   'mail.domain': settings => network.mail('domain', settings),
+  'mail.dkim': settings => network.mail('dkim', settings),
   'mail.account': settings => network.mail('account', settings),
   'mail.alias': settings => network.mail('alias', settings),
   'hosts.read': () => network.editHosts(),

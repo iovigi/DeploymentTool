@@ -14,6 +14,11 @@ const ip = z.string().trim().refine(value => Boolean(isIP(value)) && !value.incl
 const page = z.number().int().min(0).max(1000000).default(0);
 const mailRead = z.object({ domain: domain.optional(), offset: page });
 const mailDomain = z.object({ domain, active: z.boolean().default(true) });
+// DKIM signing. The worker keeps a domain's existing managed key unless rotate is set; a rotation needs a new selector.
+const mailDkim = z.object({
+  domain, enabled: z.boolean().default(true), rotate: z.boolean().default(false),
+  selector: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'Use lower-case letters, digits and inner dashes').optional(),
+});
 const mailCreate = z.object({
   domain, address, active: z.boolean().optional(),
   forwardTo: address.nullable().optional(),
@@ -37,4 +42,4 @@ function checkMailDomain(input) {
   }
 }
 
-module.exports = { hostname, domain, ip, mailRead, mailDomain, mailCreate, mailAccount, mailAlias, hostsSave, checkMailDomain };
+module.exports = { hostname, domain, ip, mailRead, mailDomain, mailDkim, mailCreate, mailAccount, mailAlias, hostsSave, checkMailDomain };
