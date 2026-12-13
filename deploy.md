@@ -79,3 +79,9 @@ Start-Service -Name $workerService
 ## Ако задачата е деплой на проект през вече работещ DeploymentTool
 
 Провери регистрирания сайт, одобрения Git commit и правата на оператора. Използвай **Sites → Deploy**, `POST /api/deployments` с `siteId` и `gitRef` или MCP `deploy_site`. Запиши върнатия deployment ID и следи `GET /api/deployments/:id` или MCP `get_deployment` до краен статус. Потвърди `success`, очаквания `resolvedCommit` и отговора на сайта през неговия URL. За автоматично деплойване след CI виж [GitHub Actions тригерите](README.md#github-actions-triggers).
+
+### Сайт с release pipeline
+
+Ако сайтът има [release pipeline](README.md#release-pipelines), избери branch и по желание commit. В dashboard-а използвай **Sites → Deploy**. През REST подай `{ "siteId", "branch", "commit" }`. През MCP първо извикай `list_site_commits`, после `deploy_site` с `branch` и `commit`. Worker-ът изгражда нова release директория, превключва IIS, проверява health и при грешка връща предишната версия. В отчета посочи `resolvedCommit`, `releasePath` и дали има `rolledBack`.
+
+Нов сайт се настройва локално от администратор с `npm run pipeline -- new`, `register`, `credential` и `check`. Pipeline файловете са в `%ProgramData%\DeploymentTool\pipelines` и не се записват в Git, защото съдържат пътища и стъпки за конкретния сървър. От конзолата на сървъра деплой се пуска с `npm run pipeline -- deploy --site <име> --branch <branch>`.

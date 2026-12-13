@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "site": "__SITE__",
+  "description": "Next.js (or other Node.js) app hosted by iisnode from the release root (server.js + web.config)",
+  "repository": "__REPOSITORY__",
+  "credential": "__CREDENTIAL__",
+  "defaultBranch": "__BRANCH__",
+  "branches": ["*"],
+  "baseDir": "__BASE_DIR__",
+  "serve": "",
+  "keepReleases": 3,
+  "shared": [
+    { "path": "public/uploads", "target": "data/uploads" }
+  ],
+  "writable": [".next/cache"],
+  "forbiddenFiles": [".env", ".env.local", ".env.production", ".env.development"],
+  "requiredFiles": ["server.js", "web.config", ".next/BUILD_ID"],
+  "reuse": [
+    { "path": "node_modules", "whenUnchanged": ["package-lock.json"] }
+  ],
+  "environment": {
+    "fromAppPool": true,
+    "variables": { "NODE_OPTIONS": "--max-old-space-size=2048", "NEXT_TELEMETRY_DISABLED": "1" }
+  },
+  "steps": [
+    { "name": "Install dependencies", "run": "npm.cmd", "args": ["ci", "--include=dev", "--no-audit", "--no-fund"], "skipIfReused": "node_modules", "timeoutMinutes": 30 },
+    { "name": "Build", "run": "npm.cmd", "args": ["run", "build"], "timeoutMinutes": 45 }
+  ],
+  "health": {
+    "url": "__HEALTH_URL__",
+    "address": "127.0.0.1",
+    "status": 200,
+    "timeoutSeconds": 240
+  },
+  "verify": [],
+  "rollbackOnFailure": true
+}

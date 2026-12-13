@@ -15,6 +15,14 @@ const deploymentSchema = new mongoose.Schema(
     deployedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     deployedByUsername: { type: String },
     workerQueued: { type: Boolean, default: false },
+    // Release pipeline deployments (see src/worker/pipeline.js).
+    pipeline: { type: String },
+    branch: { type: String },
+    commit: { type: String },
+    stage: { type: String },
+    releasePath: { type: String },
+    previousPath: { type: String },
+    rolledBack: { type: Boolean },
     github: {
       key: String,
       repository: String,

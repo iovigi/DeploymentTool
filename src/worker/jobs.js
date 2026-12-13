@@ -9,6 +9,8 @@ const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
 const { invoke, checkHttp, checkSiteHttp } = require('./windows');
+const { runPipeline, pipelineRefs } = require('./pipeline');
+const { pipelineForSite } = require('../services/pipeline.schema');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const defaults = [{ protocol: 'http', port: 80, hostname: '' }];
@@ -189,6 +191,7 @@ const operations = {
   'iis.restart': restartIis,
   'script.run': ({ hash }) => runApproved(hash),
   'vault.set': setVault,
+  'pipeline.refs': pipelineRefs,
 };
 
 async function runOperation(operation) {
@@ -196,9 +199,13 @@ async function runOperation(operation) {
   return operations[operation.kind](service.schemas[operation.kind].parse(operation.payload));
 }
 
-async function deploy(deployment, log) {
+async function deploy(deployment, log, update = async () => {}) {
   const site = await getSite(deployment.site);
   if (site.provisioning) throw new Error('Complete site provisioning first');
+  // A local pipeline file takes precedence: it is the administrator's enrollment for release deployments.
+  const definition = await pipelineForSite(site.name);
+  if (deployment.pipeline && !definition) throw new Error('The release pipeline for this site was removed or is invalid');
+  if (definition) return runPipeline(deployment, site, definition, log, update);
   const github = deployment.github?.key ? deployment.github : null;
   if (github && !isStillEnabled(site, github)) {
     throw new Error('The GitHub Actions trigger no longer allows this deployment');

@@ -11,6 +11,7 @@
     "dev": "node --watch server.js",
     "init-admin": "node scripts/init-admin.js",
     "worker": "node src/worker/index.js",
+    "pipeline": "node scripts/pipeline.js",
     "test": "node --test",
     "build:css": "tailwindcss -i ./styles/app.css -o ./public/css/app.css --minify"
   },

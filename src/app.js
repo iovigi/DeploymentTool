@@ -56,7 +56,7 @@ app.use((err, req, res, next) => {
   if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
   if (err.name === 'VersionError') return res.status(409).json({ error: 'Account changed. Reload and try again.' });
   if (err.code === 11000) return res.status(409).json({ error: 'Record already exists' });
-  if (err.providerError) return res.status(err.status).json({ error: err.message });
+  if (err.providerError || (err.expose && err.status >= 500)) return res.status(err.status).json({ error: err.message });
   if (err.status >= 400 && err.status < 500) return res.status(err.status).json({
     error: err.type ? 'Invalid request body' : err.message,
   });

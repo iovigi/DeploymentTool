@@ -62,6 +62,8 @@ For a first installation, an upgrade, or a rollback on Windows Server, follow th
 | `HMAILSERVER_ADMIN_PASSWORD` | Worker | Local hMailServer administrator password. Keep it in the protected worker environment file. |
 | `HMAILSERVER_COM_BITS` | Worker | Windows PowerShell bitness for hMailServer COM. Defaults to `64`. Set to `32` for a 32-bit installation. |
 | `ALLOW_HOSTS_MANAGEMENT` | Worker | Set to `true` to enable Windows hosts file reads and edits through the worker. |
+| `PIPELINES_DIR` | Worker | Local directory of [release pipeline](#release-pipelines) files. Defaults to `%ProgramData%\DeploymentTool\pipelines`. Writable only by SYSTEM and Administrators. |
+| `PIPELINE_WORK_DIR` | Worker | Git mirrors and temporary archives for release pipelines. Defaults to `%ProgramData%\DeploymentTool\work`. |
 
 ## Dashboard and authentication
 
@@ -101,6 +103,80 @@ Choose **No Managed Code** for static sites and applications using installed ASP
 Set a credential-free HTTPS repository URL, then queue a deployment for a branch, tag or commit. Git runs under the service identity, so provision private Git credentials for that account and for the dashboard identity if it needs to list refs. The worker checks out the specific commit in the registered directory, executes any locally approved pre/post tasks, and recycles the site's pool. Build and publish steps can be handled by an approved post-deploy task. Jobs run serially. Removing a site removes its dedicated pool and IIS site configuration and preserves physical files.
 
 For an upgrade, existing site records remain visible. To manage one, enroll its name in `IIS_LEGACY_SITES`, ensure its physical path is an immediate child of the worker root, and verify its IIS pool is dedicated to that site, uses `ApplicationPoolIdentity`, and matches the stored name and path. Bring legacy HTTPS binding definitions up to date with the installed thumbprints. If paths or pools need migration, update IIS and the existing records together during a maintenance window. Previous deployment history remains available, and only jobs queued by the new UI, REST API, or MCP run under the worker.
+
+## Release pipelines
+
+A release pipeline delivers a site from Git to IIS with a full build, the way you would deploy it by hand as an administrator, and keeps the previous release ready for rollback. Choose the site, a branch and optionally a commit in **Sites → Deploy**, through REST or through MCP. The worker then:
+
+1. Fetches the branch into a bare mirror under `PIPELINE_WORK_DIR` and checks that the selected commit is on that branch (the branch tip when no commit is given).
+2. Exports the commit with `git archive` into a new `<baseDir>\releases\<yyyyMMdd-HHmmss>-<sha>` directory. Git metadata never reaches the site. Files listed in `forbiddenFiles` (for example `.env`) stop the deployment.
+3. Optionally copies reusable folders such as `node_modules` from the serving release when the listed inputs (`package-lock.json`) are byte-identical, and skips the matching install step.
+4. Runs the build `steps` in the release with the worker's identity. With `environment.fromAppPool` the steps receive the site pool's environment variables, so builds and migrations use the same configuration as the running site. The worker's own settings are never passed to steps. Step output streams to the deployment log with secret-looking values masked.
+5. Checks `requiredFiles`, links `shared` folders (persistent data such as uploads, kept outside releases) with directory junctions, grants the pool identity read access to the release and modify access to `writable` folders.
+6. Switches the site's root physical path to the release (or its `serve` subfolder) and recycles the pool. Only this site's root path changes. Bindings, other virtual directories and filtering stay as configured.
+7. Waits for the `health` URL, requested through the local IIS `address` with the real host name and certificate validation, then runs the `verify` steps. If either fails, the previous path is restored and checked again, and the deployment is marked failed and rolled back.
+8. Records the new path on the site and removes old releases beyond `keepReleases`. The serving and previous releases are always kept. Shared junctions are unlinked before a release is deleted, so persistent data is never removed.
+
+Deployments run in their own worker lane, one at a time, so branch listings and other jobs keep working during a long build. A failed build before the switch removes its unfinished release and leaves the site untouched.
+
+### Security model
+
+Pipeline steps run with the worker service identity, which typically administers IIS. A pipeline file is therefore the local administrator's enrollment of a site, comparable to approving a script. Pipelines exist only as JSON files in `PIPELINES_DIR`, writable by SYSTEM and Administrators. Dashboard, REST and MCP users cannot create or edit them: they see the repository, allowed branches and step names, and can deploy an allowed branch and commit within their project scope and role (operator or higher). The build itself runs code from the repository, such as npm scripts, so restrict `branches` to the branches whose authors you trust with the server. A pipeline also works for sites registered in inventory-only mode. It never edits their IIS configuration other than the root path and pool recycle. Protected sites and pools are refused.
+
+### Set up a pipeline
+
+From an elevated PowerShell in the DeploymentTool checkout on the worker machine:
+
+```powershell
+npm run pipeline -- templates                       # nextjs-iisnode, node-iisnode, static-site, dotnet-publish
+npm run pipeline -- new --template nextjs-iisnode --site "shop.example.com" `
+  --repo https://github.com/example/shop.git --host shop.example.com --base C:\Sites\shop --credential github-example
+# For a private repository, store a read token for the worker (piped, never shown):
+Get-Content C:\Secure\token.txt | npm run pipeline -- credential --name github-example
+npm run pipeline -- register --site "shop.example.com"   # if the IIS site is not registered yet
+npm run pipeline -- check                                 # validates files, IIS site, registration and credential
+npm run pipeline -- deploy --site "shop.example.com" --branch main   # or use the dashboard / MCP
+```
+
+The IIS site and its dedicated pool must exist. Create one under **Sites → New Site** or in IIS. Review the generated file before the first deployment. The worker re-reads it for every deployment and publishes a summary to the dashboard every 30 seconds. To retire a pipeline, delete its file. Existing releases stay on disk.
+
+The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` for the database and Vault key.
+
+### Pipeline file reference
+
+```json
+{
+  "site": "shop.example.com",                       // IIS site name
+  "repository": "https://github.com/example/shop.git",
+  "credential": "github-example",                  // optional Vault entry: token or user:token
+  "defaultBranch": "main",
+  "branches": ["main", "release/*"],               // "*" allows any branch; * matches within one path segment
+  "baseDir": "C:\\Sites\\shop",                    // releases go to baseDir\releases
+  "serve": "",                                     // subfolder of the release IIS serves, e.g. "dist" or "publish"
+  "keepReleases": 3,
+  "shared": [{ "path": "public/uploads", "target": "data/uploads" }],   // junction release\path -> baseDir\target
+  "writable": [".next/cache"],
+  "forbiddenFiles": [".env", ".env.local"],
+  "requiredFiles": ["server.js", "web.config"],
+  "reuse": [{ "path": "node_modules", "whenUnchanged": ["package-lock.json"] }],
+  "environment": { "fromAppPool": true, "variables": { "NODE_OPTIONS": "--max-old-space-size=2048" } },
+  "steps": [
+    { "name": "Install", "run": "npm.cmd", "args": ["ci"], "skipIfReused": "node_modules", "timeoutMinutes": 30 },
+    { "name": "Back up database", "powershell": "shop-backup.ps1", "args": ["{release}"] },
+    { "name": "Build", "run": "npm.cmd", "args": ["run", "build"], "timeoutMinutes": 45 }
+  ],
+  "health": { "url": "https://shop.example.com/api/health", "address": "127.0.0.1", "status": 200, "contains": "\"ok\":true", "timeoutSeconds": 180 },
+  "verify": [{ "name": "Smoke test", "run": "node.exe", "args": ["scripts/smoke.mjs", "127.0.0.1"] }],
+  "rollbackOnFailure": true
+}
+```
+
+(Comments are for illustration. Pipeline files are plain JSON.)
+
+- `run` is an executable name resolved through `Path`, or an absolute path. Arguments are passed without a shell. `.cmd` and `.bat` programs run through `cmd.exe` and refuse arguments containing quotes or `%`. `powershell` runs a `.ps1` file from `PIPELINES_DIR`. Steps run in the release root unless `cwd` names a subfolder.
+- Placeholders in `args`, `env` values and `environment.variables`: `{release}`, `{baseDir}`, `{commit}`, `{sha7}`, `{branch}`, `{site}`, `{timestamp}`, `{previousRelease}`, `{pipelinesDir}`. Steps also receive `DT_RELEASE`, `DT_COMMIT`, `DT_BRANCH`, `DT_SITE`, `DT_BASE_DIR` and `DT_PREVIOUS_RELEASE`.
+- Each step has a timeout (default 30, maximum 180 minutes). On timeout the worker ends the step's process tree.
+- To move an existing in-place site to releases, create its pipeline with a `baseDir` next to the current folder. The first deployment builds a release, switches IIS to it and keeps the old folder as the rollback target. It is never deleted by cleanup.
 
 ## Import an existing IIS site
 
@@ -180,10 +256,12 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | GET / PUT / DELETE | `/api/sites/:id` | Read site / queue update or removal (super admin). For an import, removal unregisters the site. |
 | POST | `/api/sites/import/preview`, `/api/sites/import` | Super admin. Scan the worker's IIS or register selected existing sites. |
 | GET | `/api/sites/:id/refs` | List Git branches and tags. |
+| GET | `/api/sites/:id/pipeline` | Release pipeline summary: repository, allowed branches, step names, health check. |
+| GET | `/api/sites/:id/pipeline/refs?branch=` | Allowed branches and the 30 latest commits of a branch, read by the worker. |
 | GET / PUT | `/api/sites/:id/github` | Read triggers and recent runs / replace triggers (project admin or super admin) within the assigned scope. |
 | POST | `/api/github/webhook` | Receive signed GitHub workflow run events. Uses GitHub HMAC instead of JWT. |
 | PUT | `/api/sites/:id/secrets` | Super admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
-| GET / POST | `/api/deployments` | Deployment history / queue `{ "siteId": "...", "gitRef": "main" }`. |
+| GET / POST | `/api/deployments` | Deployment history (without logs) / queue `{ "siteId": "...", "gitRef": "main" }`, or for a release pipeline `{ "siteId": "...", "branch": "main", "commit": "<optional sha>" }`. |
 | GET | `/api/deployments/:id`, `/api/deployments/:id/stream` | Result or SSE logs with a bearer header. |
 | GET / POST | `/api/management/vault` | Super admin. List metadata / queue `{ "name": "orders-db", "kind": "database", "value": "..." }`. |
 | GET | `/api/management/server` | Super admin. Read a full server snapshot. |
@@ -226,7 +304,8 @@ Open **MCP Connections** in the dashboard, or visit `/mcp-connect.html`. The pag
 The Streamable HTTP endpoint supports the [MCP 2026-07-28 revision](https://modelcontextprotocol.io/specification/2026-07-28) and stateless 2025 clients. Clients that support OAuth discover the authorization server, register via DCR and use Authorization Code with S256 PKCE. The DeploymentTool consent page lets the signed-in user choose a role and project scope. For CLI clients that need a static credential, create a scoped token in the same page. It is shown once and works only on MCP. Existing clients that use a DeploymentTool REST Bearer token continue to have the original account's MCP permissions. Use a scoped connection for new clients.
 
 - **Viewer** can list scoped sites, inspect deployment history and GitHub workflow status, and check site health. Use `get_site_health` for the latest IIS sample. For an active managed site with a matching hostname binding, use `check_site_http` and poll `get_site_http_check` with the returned job ID. The worker sends a loopback HEAD request to the configured site over HTTP or HTTPS and reports the status. The probe checks the local binding, so public DNS, the CDN and external reachability need a separate check.
-- **Operator** adds `deploy_site` for scoped projects. **Project admin** adds `set_github_triggers`.
+- **Viewer** can also read a site's release pipeline with `get_site_pipeline` and list allowed branches and recent commits with `list_site_commits`. `get_deployment` returns the status, pipeline stage and the last log lines (`tail`, default 80).
+- **Operator** adds `deploy_site` for scoped projects. For a release pipeline pass `branch` and optionally `commit`, then poll `get_deployment` until `success` or `failed` (`rolledBack` shows an automatic rollback). **Project admin** adds `set_github_triggers`.
 - **Mail viewer** is a connection profile a super admin can grant for checking hMailServer configuration and reading only the mail jobs queued by that connection.
 - **Super admin** can also use server-wide tools such as `create_site`, `server_status`, `read_hmail`, `get_operation`, Vault and DNS. To create a site, call `create_site` and poll `get_operation` for the new site ID. To check mail, call `read_hmail` and poll the job for hMailServer domains and SMTP listeners, or request a domain to see mailboxes, aliases and forwarding configuration. The tool reads administration data only.
 

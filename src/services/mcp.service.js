@@ -10,6 +10,7 @@ const service = require('./management.service');
 const cloudflare = require('./cloudflare.service');
 const network = require('./network.validation');
 const github = require('./github.service');
+const pipelines = require('./pipeline.service');
 const { isSuperAdmin, canConfigureProject, canDeploy } = require('./access.service');
 const { enqueueDeployment, findDeployment } = require('../controllers/deployments.controller');
 
@@ -53,14 +54,25 @@ function createMcpServer(user, Server = McpServer) {
     service.siteId, ({ id }) => service.siteProbeResult(id, user), true);
   if (isSuperAdmin(user)) tool('server_status', 'Read full server status and Windows events',
     z.object({}), () => service.serverSnapshot(true), true);
-  if (canDeploy(user)) tool('deploy_site', 'Queue deployment of a Git ref to a configured site',
-    z.object({ siteId: z.string(), gitRef: service.gitRef }), args => enqueueDeployment(args, user));
+  tool('get_site_pipeline', 'Read a site’s release pipeline: repository, allowed branches, build and verification step names, health check',
+    service.siteId, ({ id }) => pipelines.getPipeline(id, user), true);
+  tool('list_site_commits', 'List the branches a site’s release pipeline allows and the recent commits of one branch (default branch when omitted)',
+    service.siteId.extend({ branch: service.gitRef.optional() }), args => pipelines.listRefs(args, user), true);
+  if (canDeploy(user)) tool('deploy_site',
+    'Queue a deployment. For a site with a release pipeline pass branch and optionally commit (defaults to the branch tip); ' +
+    'the worker builds a new release, switches IIS, checks health and rolls back on failure. For other sites pass gitRef. ' +
+    'Follow progress with get_deployment until status is success or failed.',
+    z.object({
+      siteId: z.string(), gitRef: service.gitRef.optional(), branch: service.gitRef.optional(),
+      commit: pipelines.commit.optional(),
+    }), args => enqueueDeployment(args, user));
 
-  tool('get_deployment', 'Read the status and available logs of a deployment', service.siteId, async ({ id }) => {
-    const record = await findDeployment(id, user).lean();
-    if (!record) throw new Error('Deployment not found');
-    return record;
-  }, true);
+  tool('get_deployment', 'Read the status, pipeline stage and the last log lines of a deployment (tail defaults to 80)',
+    service.siteId.extend({ tail: z.number().int().min(1).max(2000).optional() }), async ({ id, tail = 80 }) => {
+      const record = await findDeployment(id, user).lean();
+      if (!record) throw new Error('Deployment not found');
+      return { ...record, logCount: record.logs.length, logs: record.logs.slice(-tail) };
+    }, true);
 
   tool('get_github_actions', 'Read a site’s GitHub Actions triggers, workflow runs and linked deployment status',
     service.siteId, ({ id }) => github.activity(id, user), true);

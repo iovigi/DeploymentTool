@@ -313,11 +313,11 @@ async function sites() {
                 </td>
                 <td data-label="Physical path" class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
                 <td data-label="IIS state" class="px-6 py-3">${s.provisioning ? badge('pending') : iisStateBadge(s.iisState)}</td>
-                <td data-label="Repository" class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
+                <td data-label="Repository" class="px-6 py-3 text-xs text-slate-500 max-w-xs truncate">${s.pipeline ? `<span class="badge-success" title="Release pipeline ${escHtml(s.pipeline.file)}">Pipeline</span> ${escHtml(s.pipeline.repository)}` : s.gitRepo ? escHtml(s.gitRepo) : '—'}</td>
                 <td data-label="Last deployment" class="px-6 py-3 text-slate-500 text-xs">${s.lastDeployedAt ? `${escHtml(s.lastDeployedRef || '')} ${fmtDate(s.lastDeployedAt)}` : '—'}</td>
                 <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
-                    ${state.user.role !== 'viewer' && s.gitRepo && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${state.user.role !== 'viewer' && !s.provisioning && (s.pipeline || (s.gitRepo && !s.iisImport?.readOnly)) ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" data-pipeline="${s.pipeline ? '1' : ''}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
                     ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${s.iisImport ? `<button data-action="openImportedSite" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Import details</button>` : ''}
                     ${superAdmin() ? `
@@ -465,7 +465,8 @@ async function deleteSite(id, name) {
 }
 
 /* ===== DEPLOY MODAL ===== */
-async function openDeployModal(siteId, siteName) {
+async function openDeployModal(siteId, siteName, element) {
+  if (element?.dataset.pipeline) return openPipelineDeploy(siteId, siteName);
   openModal(`
     <div class="p-6">
       <h2 class="text-lg font-bold text-slate-800 mb-1">Deploy: ${escHtml(siteName)}</h2>
@@ -503,6 +504,93 @@ async function openDeployModal(siteId, siteName) {
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
+    }
+  });
+}
+
+/* Release pipeline deployment: pick an allowed branch, then the tip or a recent commit. */
+async function openPipelineDeploy(siteId, siteName) {
+  openModal(`
+    <div class="p-6">
+      <h2 class="text-lg font-bold text-slate-800 mb-1">Deploy: ${escHtml(siteName)}</h2>
+      <p id="pipeline-summary" class="text-slate-500 text-sm mb-4">Loading pipeline…</p>
+      <form id="pipeline-form" class="space-y-4">
+        <div>
+          <label for="pipeline-branch" class="block text-sm font-medium text-slate-700 mb-1">Branch</label>
+          <select id="pipeline-branch" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" disabled><option>Loading…</option></select>
+        </div>
+        <fieldset>
+          <legend class="block text-sm font-medium text-slate-700 mb-1">Commit</legend>
+          <div id="pipeline-commits" class="border border-slate-200 rounded-lg max-h-72 overflow-y-auto divide-y divide-slate-100 text-sm">
+            <div class="p-3 text-slate-400">Loading commits from the worker…</div>
+          </div>
+        </fieldset>
+        <details class="text-sm text-slate-600"><summary class="cursor-pointer">Pipeline steps</summary><ol id="pipeline-steps" class="list-decimal ml-6 mt-2 space-y-0.5"></ol></details>
+        <div id="pipeline-error" class="text-red-500 text-sm hidden"></div>
+        <div class="flex gap-3">
+          <button type="submit" id="pipeline-submit" disabled class="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-semibold py-2 rounded-lg text-sm">🚀 Deploy</button>
+          <button type="button" data-action="closeModal" class="flex-1 border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold py-2 rounded-lg text-sm">Cancel</button>
+        </div>
+      </form>
+    </div>`);
+  const select = document.getElementById('pipeline-branch');
+  const list = document.getElementById('pipeline-commits');
+  const submit = document.getElementById('pipeline-submit');
+  const errEl = document.getElementById('pipeline-error');
+  const showError = message => { errEl.textContent = message; errEl.classList.toggle('hidden', !message); };
+
+  api('GET', `/sites/${siteId}/pipeline`).then(pipeline => {
+    document.getElementById('pipeline-summary').textContent =
+      `${pipeline.repository} → ${pipeline.baseDir}\\releases · keeps ${pipeline.keepReleases} releases${pipeline.rollbackOnFailure ? ' · automatic rollback' : ''}`;
+    document.getElementById('pipeline-steps').innerHTML = [
+      'Fetch and export the commit', ...pipeline.steps, 'Link shared folders and set permissions', 'Switch IIS and recycle the pool',
+      ...(pipeline.health ? [`Health check ${pipeline.health}`] : []), ...pipeline.verify,
+    ].map(step => `<li>${escHtml(step)}</li>`).join('');
+  }).catch(err => showError(err.message));
+
+  async function load(branch) {
+    submit.disabled = true;
+    select.disabled = true;
+    list.innerHTML = '<div class="p-3 text-slate-400">Loading commits from the worker…</div>';
+    try {
+      const refs = await api('GET', `/sites/${siteId}/pipeline/refs${branch ? '?branch=' + encodeURIComponent(branch) : ''}`);
+      select.innerHTML = refs.branches.map(item => `<option value="${escHtml(item.name)}" ${item.name === refs.branch ? 'selected' : ''}>${escHtml(item.name)}${item.name === refs.defaultBranch ? ' (default)' : ''}</option>`).join('');
+      if (!refs.branches.some(item => item.name === refs.branch)) {
+        list.innerHTML = '<div class="p-3 text-slate-500">This branch was not found. Choose another branch.</div>';
+        return;
+      }
+      list.innerHTML = `
+        <label class="flex gap-3 p-3 hover:bg-slate-50 cursor-pointer"><input type="radio" name="commit" value="" checked>
+          <span><span class="font-medium">Latest commit on ${escHtml(refs.branch)}</span><span class="block text-xs text-slate-500">Resolved by the worker when the deployment starts</span></span></label>
+        ${refs.commits.map(item => `
+          <label class="flex gap-3 p-3 hover:bg-slate-50 cursor-pointer"><input type="radio" name="commit" value="${escHtml(item.sha)}">
+            <span class="min-w-0"><span class="font-mono text-xs text-indigo-700">${escHtml(item.sha.slice(0, 8))}</span>
+              <span class="block truncate">${escHtml(item.subject)}</span>
+              <span class="block text-xs text-slate-500">${escHtml(item.author)} · ${fmtDate(item.date)}</span></span></label>`).join('')}`;
+      submit.disabled = false;
+      showError('');
+    } catch (err) {
+      list.innerHTML = '';
+      showError(err.message);
+    } finally {
+      select.disabled = false;
+    }
+  }
+  select.addEventListener('change', () => load(select.value));
+  load();
+
+  document.getElementById('pipeline-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const commit = list.querySelector('input[name=commit]:checked')?.value;
+    submit.disabled = true;
+    try {
+      const dep = await api('POST', '/deployments', { siteId, branch: select.value, ...(commit && { commit }) });
+      closeModal();
+      navigate('deployments');
+      setTimeout(() => showDeploymentLogs(dep._id), 300);
+    } catch (err) {
+      showError(err.message);
+      submit.disabled = false;
     }
   });
 }
@@ -554,7 +642,7 @@ async function deployments() {
                 <td data-label="Site" class="px-6 py-3 font-semibold">${escHtml(d.siteName)}</td>
                 <td data-label="Git ref" class="px-6 py-3 font-mono text-xs">${escHtml(d.gitRef)}</td>
                 <td data-label="Commit" class="px-6 py-3 font-mono text-xs text-slate-500">${d.resolvedCommit ? escHtml(d.resolvedCommit.slice(0, 8)) : '—'}</td>
-                <td data-label="Status" class="px-6 py-3">${badge(d.status)}</td>
+                <td data-label="Status" class="px-6 py-3">${deploymentStatus(d)}</td>
                 <td data-label="Requested by" class="px-6 py-3">${escHtml(d.deployedByUsername || '—')}</td>
                 <td data-label="Created" class="px-6 py-3 text-slate-500 text-xs">${fmtDate(d.createdAt)}</td>
                 <td data-label="Logs" class="px-6 py-3">
@@ -570,6 +658,12 @@ async function deployments() {
   } catch (err) {
     content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
+}
+
+function deploymentStatus(record) {
+  const stage = record.stage && ['pending', 'running'].includes(record.status) ? ` <span class="text-xs text-slate-500">${escHtml(record.stage)}</span>` : '';
+  const rolledBack = record.rolledBack ? ' <span class="text-xs text-amber-700">rolled back</span>' : '';
+  return badge(record.status) + stage + rolledBack;
 }
 
 function showDeploymentLogs(id) {
@@ -588,7 +682,7 @@ function showDeploymentLogs(id) {
     if (!logBox.isConnected || !state.user) return;
     try {
       const record = await api('GET', `/deployments/${id}`);
-      statusBadge.innerHTML = badge(record.status);
+      statusBadge.innerHTML = deploymentStatus(record);
       if (record.logs.length !== Number(logBox.dataset.lines || 0)) {
         logBox.textContent = record.logs.join('\n');
         logBox.dataset.lines = record.logs.length;

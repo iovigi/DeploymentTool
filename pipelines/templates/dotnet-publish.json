@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "site": "__SITE__",
+  "description": "ASP.NET Core app: dotnet publish into the release and serve the publish folder (requires the ASP.NET Core Hosting Bundle)",
+  "repository": "__REPOSITORY__",
+  "credential": "__CREDENTIAL__",
+  "defaultBranch": "__BRANCH__",
+  "branches": ["*"],
+  "baseDir": "__BASE_DIR__",
+  "serve": "publish",
+  "keepReleases": 3,
+  "shared": [],
+  "writable": [],
+  "forbiddenFiles": [],
+  "requiredFiles": ["publish/web.config"],
+  "reuse": [],
+  "environment": { "fromAppPool": false, "variables": { "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1" } },
+  "steps": [
+    { "name": "Publish", "run": "dotnet.exe", "args": ["publish", "-c", "Release", "-o", "{release}\\publish"], "timeoutMinutes": 30 }
+  ],
+  "health": {
+    "url": "__HEALTH_URL__",
+    "address": "127.0.0.1",
+    "status": 200,
+    "timeoutSeconds": 120
+  },
+  "verify": [],
+  "rollbackOnFailure": true
+}

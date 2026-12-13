@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "site": "__SITE__",
+  "description": "Node.js API or app hosted by iisnode, production dependencies only",
+  "repository": "__REPOSITORY__",
+  "credential": "__CREDENTIAL__",
+  "defaultBranch": "__BRANCH__",
+  "branches": ["*"],
+  "baseDir": "__BASE_DIR__",
+  "serve": "",
+  "keepReleases": 3,
+  "shared": [],
+  "writable": [],
+  "forbiddenFiles": [".env", ".env.local", ".env.production"],
+  "requiredFiles": ["web.config"],
+  "reuse": [
+    { "path": "node_modules", "whenUnchanged": ["package-lock.json"] }
+  ],
+  "environment": { "fromAppPool": true, "variables": {} },
+  "steps": [
+    { "name": "Install dependencies", "run": "npm.cmd", "args": ["ci", "--omit=dev", "--no-audit", "--no-fund"], "skipIfReused": "node_modules", "timeoutMinutes": 20 }
+  ],
+  "health": {
+    "url": "__HEALTH_URL__",
+    "address": "127.0.0.1",
+    "status": 200,
+    "timeoutSeconds": 120
+  },
+  "verify": [],
+  "rollbackOnFailure": true
+}

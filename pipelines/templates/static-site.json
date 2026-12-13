@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "site": "__SITE__",
+  "description": "Static site: IIS serves a folder of the repository (set \"serve\", e.g. \"src\", \"public\" or \"dist\"). Add an npm build step if the folder is generated.",
+  "repository": "__REPOSITORY__",
+  "credential": "__CREDENTIAL__",
+  "defaultBranch": "__BRANCH__",
+  "branches": ["*"],
+  "baseDir": "__BASE_DIR__",
+  "serve": "src",
+  "keepReleases": 5,
+  "shared": [],
+  "writable": [],
+  "forbiddenFiles": [".env"],
+  "requiredFiles": [],
+  "reuse": [],
+  "environment": { "fromAppPool": false, "variables": {} },
+  "steps": [],
+  "health": {
+    "url": "__HEALTH_URL__",
+    "address": "127.0.0.1",
+    "status": 200,
+    "timeoutSeconds": 60
+  },
+  "verify": [],
+  "rollbackOnFailure": true
+}

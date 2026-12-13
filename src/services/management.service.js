@@ -7,6 +7,7 @@ const Operation = require('../models/Operation');
 const ServerSnapshot = require('../models/ServerSnapshot');
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
+const Pipeline = require('../models/Pipeline');
 const network = require('./network.validation');
 const { seal } = require('./vault.service');
 
@@ -89,6 +90,7 @@ const schemas = {
   'site.secret': secretBinding,
   'iis.restart': restartInput,
   'script.run': z.object({ hash: taskHash }),
+  'pipeline.refs': z.object({ id, branch: gitRef.optional() }),
   'vault.set': secretInput.omit({ value: true }).extend({
     encrypted: z.string().max(60000),
   }),
@@ -133,13 +135,18 @@ async function serverSnapshot(admin) {
 }
 
 async function listSites(user) {
-  const [sites, snapshot] = await Promise.all([Site.find(projectScope(user)).select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(), serverSnapshot(false)]);
+  const [sites, snapshot, pipelines] = await Promise.all([
+    Site.find(projectScope(user)).select('-preDeployScript -postDeployScript -secretBindings').sort({ name: 1 }).lean(),
+    serverSnapshot(false), Pipeline.find({ valid: true }).select('summary').lean(),
+  ]);
   const states = new Map((snapshot.status === 'online' ? snapshot.iis?.sites || [] : [])
     .map(site => [site.name.toLowerCase(), site.state]));
+  const pipelineBySite = new Map(pipelines.map(item => [item._id, item.summary]));
   return sites.map(site => ({
     ...site,
     iisState: (!site.iisImport || site.iisImport.server === snapshot.iis?.server) &&
       states.get(site.name.toLowerCase()) || 'Unknown',
+    pipeline: pipelineBySite.get(site.name.trim().toLowerCase()) || null,
   }));
 }
 

@@ -10,7 +10,9 @@ const Deployment = require('../models/Deployment');
 const Site = require('../models/Site');
 const VaultEntry = require('../models/VaultEntry');
 const ServerSnapshot = require('../models/ServerSnapshot');
+const Pipeline = require('../models/Pipeline');
 const { runOperation, deploy } = require('./jobs');
+const { loadPipelines, summarize } = require('../services/pipeline.schema');
 const { invoke, checkHttp, configuredProbe } = require('./windows');
 
 const logError = error => console.error(error.name, error.code || '');
@@ -32,6 +34,25 @@ async function snapshot() {
   await ServerSnapshot.replaceOne({ _id: 'local' }, {
     ...data, iis: { ...data.iis, health }, sampledAt: new Date(),
   }, { upsert: true });
+}
+
+// Publishes a read-only summary of local pipeline files so the dashboard knows which sites use them.
+async function syncPipelines() {
+  const { valid, invalid } = await loadPipelines();
+  const syncedAt = new Date();
+  const ids = [];
+  for (const [key, definition] of valid) {
+    ids.push(key);
+    await Pipeline.replaceOne({ _id: key }, {
+      site: definition.site, file: definition.file, valid: true, summary: summarize(definition), syncedAt,
+    }, { upsert: true });
+  }
+  for (const item of invalid) {
+    const key = 'invalid:' + item.file.toLowerCase();
+    ids.push(key);
+    await Pipeline.replaceOne({ _id: key }, { file: item.file, valid: false, error: item.error, syncedAt }, { upsert: true });
+  }
+  await Pipeline.deleteMany({ _id: { $nin: ids } });
 }
 
 function claim(Model, filter = {}, projection = '') {
@@ -66,21 +87,39 @@ async function processOperation() {
 async function processDeployment() {
   const deployment = await claim(Deployment, { workerQueued: true });
   if (!deployment) return false;
+  // Build output can be thousands of lines: batch log writes instead of one update per line.
   let saved = Promise.resolve();
-  const log = message => {
-    const line = `[${new Date().toISOString()}] ${message}`;
-    saved = saved.then(() => Deployment.updateOne({ _id: deployment._id }, { $push: { logs: line } }))
+  let buffer = [];
+  let timer = null;
+  const flush = () => {
+    timer = null;
+    if (!buffer.length) return saved;
+    const lines = buffer;
+    buffer = [];
+    saved = saved.then(() => Deployment.updateOne({ _id: deployment._id }, { $push: { logs: { $each: lines } } }))
       .catch(logError);
+    return saved;
   };
-  let update;
+  const log = message => {
+    buffer.push(`[${new Date().toISOString()}] ${message}`);
+    if (buffer.length >= 200) flush();
+    else if (!timer) timer = setTimeout(flush, 750);
+  };
+  const update = fields => {
+    flush();
+    saved = saved.then(() => Deployment.updateOne({ _id: deployment._id }, { $set: fields })).catch(logError);
+    return saved;
+  };
+  let result;
   try {
-    update = { status: 'success', resolvedCommit: await deploy(deployment, log) };
+    result = { status: 'success', resolvedCommit: await deploy(deployment, log, update) };
   } catch (error) {
-    update = { status: 'failed' };
+    result = { status: 'failed' };
     log('ERROR: ' + publicError(error));
   }
-  await saved;
-  await Deployment.updateOne({ _id: deployment._id }, { ...update, finishedAt: new Date() });
+  clearTimeout(timer);
+  await flush();
+  await Deployment.updateOne({ _id: deployment._id }, { ...result, finishedAt: new Date() });
   return true;
 }
 
@@ -94,7 +133,7 @@ async function start() {
   configuredProbe();
   await localLock();
   await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/deployment-tool');
-  await Promise.all([Operation.init(), Deployment.init(), Site.init(), VaultEntry.init()]);
+  await Promise.all([Operation.init(), Deployment.init(), Site.init(), VaultEntry.init(), Pipeline.init()]);
   const finishedAt = new Date();
   await Operation.updateMany({ status: 'running' }, {
     $set: { status: 'failed', error: 'Worker stopped mid-job; inspect IIS state before retrying', finishedAt },
@@ -106,18 +145,26 @@ async function start() {
 
   let monitoring;
   const sample = () => {
-    if (!monitoring) monitoring = snapshot().catch(logError).finally(() => { monitoring = null; });
+    if (!monitoring) {
+      monitoring = Promise.allSettled([snapshot(), syncPipelines()])
+        .then(results => results.forEach(item => item.status === 'rejected' && logError(item.reason)))
+        .finally(() => { monitoring = null; });
+    }
   };
   sample();
   const timer = setInterval(sample, 30000);
   console.log('DeploymentTool worker ready');
-  try {
+  // Deployments can build for many minutes, so they run in their own lane. Quick jobs such as listing
+  // pipeline commits or HTTP probes keep flowing while a build runs. Each lane stays serial.
+  async function lane(work) {
     while (!stopping) {
-      const worked = await processOperation();
-      if (stopping) break;
-      const deployed = await processDeployment();
-      if (!worked && !deployed) await delay(1000);
+      let worked = false;
+      try { worked = await work(); } catch (error) { logError(error); await delay(5000); }
+      if (!worked && !stopping) await delay(1000);
     }
+  }
+  try {
+    await Promise.all([lane(processOperation), lane(processDeployment)]);
   } finally {
     clearInterval(timer);
     await monitoring;

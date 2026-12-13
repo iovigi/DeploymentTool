@@ -4,11 +4,15 @@ const { enqueue } = require('../services/management.service');
 const ctrl = require('../controllers/sites.controller');
 
 const github = require('../services/github.service');
+const pipelines = require('../services/pipeline.service');
 
 router.use(authenticate);
 router.get('/', ctrl.list);
 router.get('/:id', ctrl.getOne);
 router.get('/:id/refs', ctrl.getRefs);
+router.get('/:id/pipeline', async (req, res) => res.json(await pipelines.getPipeline(req.params.id, req.user)));
+router.get('/:id/pipeline/refs', async (req, res) =>
+  res.json(await pipelines.listRefs({ id: req.params.id, branch: req.query.branch || undefined }, req.user)));
 router.get('/:id/github', async (req, res) => res.json(await github.activity(req.params.id, req.user)));
 router.put('/:id/github', async (req, res) =>
   res.json(await github.configure({ ...req.body, id: req.params.id }, req.user)));
