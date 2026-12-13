@@ -30,6 +30,18 @@ test('DKIM keys produce a TXT record whose public key verifies signatures of the
   assert.deepEqual(await dkim.readRecord('example.com', 'dt202612', file, directory), record);
 });
 
+test('a protected DKIM key stays readable by administrators and services (non-empty access list)', { skip: process.platform !== 'win32' }, async t => {
+  const directory = tempDir(t);
+  const previous = process.env.DKIM_KEY_READER;
+  process.env.DKIM_KEY_READER = '';
+  t.after(() => { if (previous === undefined) delete process.env.DKIM_KEY_READER; else process.env.DKIM_KEY_READER = previous; });
+  const { file, record } = await dkim.createKey('example.org', 'dt1', { directory, acl: true });
+  // An empty access list (inheritance removed, grants dropped) makes the key unreadable even for its creator.
+  assert.deepEqual(await dkim.readRecord('example.org', 'dt1', file, directory), record);
+  const acl = require('node:child_process').execFileSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), [file], { encoding: 'utf8' });
+  assert.match(acl, /(S-1-5-32-544|Administrators):\(I\)\(F\)/);
+});
+
 test('DKIM selectors, paths and key locations are validated', () => {
   assert.equal(dkim.defaultSelector(new Date('2026-12-13T00:00:00Z')), 'dt202612');
   for (const bad of ['', 'UPPER', '-x', 'x-', 'a_b', 'a.b', 'x'.repeat(64)]) {

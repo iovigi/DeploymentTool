@@ -83,8 +83,9 @@ async function createKey(domain, selector, options = {}) {
     privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
+  // The file inherits the folder's restricted access list. Do not set file permissions with the folder's
+  // (OI)(CI) grants: icacls ignores those on a file and would leave it with an empty access list.
   await fs.writeFile(file, privateKey, { flag: 'wx' });
-  await protect(file, options);
   return { file, record: dnsRecord(domain, selector, privateKey) };
 }
 
