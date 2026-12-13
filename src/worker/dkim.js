@@ -1,5 +1,6 @@
 // DKIM keys for hMailServer domains. The worker generates an RSA key per domain and selector, stores the
-// private key in a folder only SYSTEM and Administrators can read, and returns the DNS TXT record to publish.
+// private key in a folder only SYSTEM, Administrators and the hMailServer service account can read, and returns
+// the DNS TXT record to publish.
 const { generateKeyPairSync, createPrivateKey, createPublicKey } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
@@ -48,8 +49,27 @@ function dnsRecord(domain, selector, privateKeyPem) {
 async function protect(target, { acl = process.platform === 'win32' } = {}) {
   if (!acl) return;
   const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
-  await execFileAsync(icacls, [target, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '/Q'],
-    { windowsHide: true });
+  const grants = ['*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'];
+  // hMailServer must read the key to sign. Grant read to its service account when it is not LocalSystem.
+  const reader = await mailServiceAccount();
+  if (reader) grants.push(`${reader}:(OI)(CI)R`);
+  await execFileAsync(icacls, [target, '/inheritance:r', '/grant:r', ...grants, '/Q'], { windowsHide: true });
+}
+
+// The account hMailServer runs as, for example "NT SERVICE\hMailServer". Null for LocalSystem (already granted).
+async function mailServiceAccount() {
+  if (process.env.DKIM_KEY_READER !== undefined) return validAccount(process.env.DKIM_KEY_READER);
+  try {
+    const sc = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'sc.exe');
+    const { stdout } = await execFileAsync(sc, ['qc', 'hMailServer'], { windowsHide: true });
+    return validAccount(/SERVICE_START_NAME\s*:\s*(.+)/.exec(stdout)?.[1]?.trim() || '');
+  } catch { return null; }
+}
+
+function validAccount(account) {
+  if (!account || /^(LocalSystem|NT AUTHORITY\\SYSTEM)$/i.test(account)) return null;
+  // Account names are passed to icacls as one argument; refuse anything that is not a plain DOMAIN\name.
+  return /^[\w .-]{1,64}\\[\w .$-]{1,64}$/.test(account) ? account : null;
 }
 
 // Creates a new key file. Refuses to overwrite: a selector's key must stay stable while its DNS record is published.
@@ -74,4 +94,4 @@ async function readRecord(domain, selector, file, directory = keyDirectory()) {
   catch { return null; }
 }
 
-module.exports = { keyDirectory, defaultSelector, checkSelector, keyPath, insideDirectory, dnsRecord, createKey, readRecord };
+module.exports = { keyDirectory, defaultSelector, checkSelector, keyPath, insideDirectory, dnsRecord, createKey, readRecord, validAccount };

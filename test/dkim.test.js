@@ -40,6 +40,9 @@ test('DKIM selectors, paths and key locations are validated', () => {
   assert.ok(dkim.insideDirectory('C:\\Keys\\example.com.dt1.pem', 'C:\\Keys'));
   assert.ok(!dkim.insideDirectory('C:\\Keys-other\\x.pem', 'C:\\Keys'));
   assert.ok(!dkim.insideDirectory('C:\\Keys\\..\\x.pem', 'C:\\Keys'));
+  assert.equal(dkim.validAccount('NT SERVICE\\hMailServer'), 'NT SERVICE\\hMailServer');
+  assert.equal(dkim.validAccount('LocalSystem'), null);
+  assert.equal(dkim.validAccount('evil:(F) /grant x'), null);
 });
 
 test('enabling DKIM reuses the managed key, creates one when missing and rotates only to a new selector', async t => {
