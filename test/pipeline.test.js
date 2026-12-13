@@ -344,11 +344,13 @@ test('private persistent files are readable only by Administrators and SYSTEM', 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-private-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const release = path.join(root, 'releases', 'r1');
-  fs.mkdirSync(path.join(root, 'shared'), { recursive: true });
+  const live = path.join(root, 'live');
+  fs.mkdirSync(live, { recursive: true });
   fs.mkdirSync(release, { recursive: true });
-  fs.writeFileSync(path.join(root, 'shared', 'app.env'), 'SECRET=1');
+  fs.writeFileSync(path.join(live, '.env'), 'SECRET=1');
   const definition = parsePipeline(valid({ baseDir: root, files: [{ path: '.env', source: 'shared\\app.env', private: true }] }));
-  await pipeline.placeFiles(definition, root, release, null, () => {});
+  await pipeline.placeFiles(definition, root, release, live, () => {});
+  assert.equal(fs.readFileSync(path.join(root, 'shared', 'app.env'), 'utf8'), 'SECRET=1', 'seeded from the live site');
   assert.equal(fs.readFileSync(path.join(release, '.env'), 'utf8'), 'SECRET=1');
   for (const file of [path.join(release, '.env'), path.join(root, 'shared', 'app.env')]) {
     const acl = execFileSync('icacls.exe', [file], { encoding: 'utf8' });

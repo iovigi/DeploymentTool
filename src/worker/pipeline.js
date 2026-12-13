@@ -237,6 +237,14 @@ async function restrictFile(file) {
     [file, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(F)', '*S-1-5-18:(F)', '/Q'], { windowsHide: true, timeout: 60000 });
 }
 
+// Creates a new file and locks it down while it is still empty, so its content is never readable through
+// inherited access.
+async function writePrivate(file, content) {
+  await fs.writeFile(file, '', { flag: 'wx' });
+  await restrictFile(file);
+  await fs.writeFile(file, content);
+}
+
 async function placeFiles(definition, baseDir, release, liveRoot, log) {
   for (const item of definition.files) {
     const source = path.join(baseDir, item.source);
@@ -246,7 +254,8 @@ async function placeFiles(definition, baseDir, release, liveRoot, log) {
       const stat = await fs.lstat(live).catch(() => null);
       if (stat?.isFile()) {
         await fs.mkdir(path.dirname(source), { recursive: true });
-        await fs.copyFile(live, source, fsSync.constants.COPYFILE_EXCL);
+        if (item.private) await writePrivate(source, await fs.readFile(live));
+        else await fs.copyFile(live, source, fsSync.constants.COPYFILE_EXCL);
         log(`Seeded ${item.source} from the live site's ${item.path}`);
       }
     }
@@ -254,11 +263,8 @@ async function placeFiles(definition, baseDir, release, liveRoot, log) {
     const destination = path.join(release, item.path);
     await fs.mkdir(path.dirname(destination), { recursive: true });
     if (item.private) {
-      // Lock the file down while it is still empty, so its content is never readable through inherited access.
       await restrictFile(source);
-      await fs.writeFile(destination, '', { flag: 'wx' });
-      await restrictFile(destination);
-      await fs.writeFile(destination, await fs.readFile(source));
+      await writePrivate(destination, await fs.readFile(source));
     } else {
       await fs.copyFile(source, destination);
     }
