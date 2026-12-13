@@ -111,7 +111,7 @@ For an upgrade, existing site records remain visible. To manage one, enroll its 
 A release pipeline delivers a site from Git to IIS with a full build, the way you would deploy it by hand as an administrator, and keeps the previous release ready for rollback. Choose the site, a branch and optionally a commit in **Sites → Deploy**, through REST or through MCP. The worker then:
 
 1. Fetches the branch into a bare mirror under `PIPELINE_WORK_DIR` and checks that the selected commit is on that branch (the branch tip when no commit is given).
-2. Exports the commit with `git archive` into a new `<baseDir>\releases\<yyyyMMdd-HHmmss>-<sha>` directory. Git metadata never reaches the site. Files listed in `forbiddenFiles` (for example `.env`) stop the deployment.
+2. Exports the commit with `git archive` into a new `<baseDir>\releases\<yyyyMMdd-HHmmss>-<sha>` directory. Git metadata never reaches the site. Files listed in `forbiddenFiles` (for example `.env`) stop the deployment. Then copies the persistent `files` (for example `.env.local` from `baseDir\shared`) into the release, so the build sees them.
 3. Optionally copies reusable folders such as `node_modules` from the serving release when the listed inputs (`package-lock.json`) are byte-identical, and skips the matching install step.
 4. Runs the build `steps` in the release with the worker's identity. With `environment.fromAppPool` the steps receive the site pool's environment variables, so builds and migrations use the same configuration as the running site. The worker's own settings are never passed to steps. Step output streams to the deployment log with secret-looking values masked.
 5. Checks `requiredFiles`, links `shared` folders (persistent data such as uploads, kept outside releases) with directory junctions, grants the pool identity read access to the release and modify access to `writable` folders.
@@ -167,6 +167,7 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
   "serve": "",                                     // subfolder of the release IIS serves, e.g. "dist" or "publish"
   "keepReleases": 3,
   "shared": [{ "path": "public/uploads", "target": "data/uploads" }],   // junction release\path -> baseDir\target
+  "files": [{ "path": ".env.local", "source": "shared/.env.local" }],   // copied into each release before the build
   "writable": [".next/cache"],
   "forbiddenFiles": [".env", ".env.local"],
   "requiredFiles": ["server.js", "web.config"],
@@ -185,6 +186,7 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
 
 (Comments are for illustration. Pipeline files are plain JSON.)
 
+- **Onboarding a running site.** `shared` and `files` entries have `"seed": true` by default. On the first deployment of a site that IIS still serves from a checkout, a missing `files` source is copied once from the live site, and an empty `shared` target is filled once from the live site's folder just before the switch. Later deployments use only what is stored under `baseDir`; edit `baseDir\shared\…` to change a setting. Set `"seed": false` to require the data to be placed by hand.
 - `run` is an executable name resolved through `Path`, or an absolute path. Arguments are passed without a shell. `.cmd` and `.bat` programs run through `cmd.exe` and refuse arguments containing quotes or `%`. `powershell` runs a `.ps1` file from `PIPELINES_DIR`. Steps run in the release root unless `cwd` names a subfolder.
 - Placeholders in `args`, `env` values and `environment.variables`: `{release}`, `{baseDir}`, `{commit}`, `{sha7}`, `{branch}`, `{site}`, `{timestamp}`, `{previousRelease}`, `{pipelinesDir}`. Steps also receive `DT_RELEASE`, `DT_COMMIT`, `DT_BRANCH`, `DT_SITE`, `DT_BASE_DIR` and `DT_PREVIOUS_RELEASE`.
 - Each step has a timeout (default 30, maximum 180 minutes). On timeout the worker ends the step's process tree.

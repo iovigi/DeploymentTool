@@ -218,6 +218,55 @@ function releaseOf(physicalPath, releasesDir) {
   return RELEASE_NAME.test(name) ? path.join(releasesDir, name) : null;
 }
 
+// The live site's release root: the IIS path, minus the pipeline's serve subfolder when it is served from one.
+function liveRootOf(physicalPath, serve) {
+  if (!physicalPath) return null;
+  if (!serve) return physicalPath;
+  const suffix = '\\' + path.normalize(serve).replace(/\\+$/, '');
+  return physicalPath.toLowerCase().endsWith(suffix.toLowerCase()) ? physicalPath.slice(0, -suffix.length) : null;
+}
+
+// Copies the pipeline's persistent files into the release. A missing source is seeded once from the live site.
+async function placeFiles(definition, baseDir, release, liveRoot, log) {
+  for (const item of definition.files) {
+    const source = path.join(baseDir, item.source);
+    if (!isInside(source, baseDir) || isInside(source, path.join(baseDir, 'releases'))) throw new Error(`Invalid file source ${item.source}`);
+    if (!fsSync.existsSync(source) && item.seed && liveRoot) {
+      const live = path.join(liveRoot, item.path);
+      const stat = await fs.lstat(live).catch(() => null);
+      if (stat?.isFile()) {
+        await fs.mkdir(path.dirname(source), { recursive: true });
+        await fs.copyFile(live, source, fsSync.constants.COPYFILE_EXCL);
+        log(`Seeded ${item.source} from the live site's ${item.path}`);
+      }
+    }
+    if (!fsSync.existsSync(source)) throw new Error(`Persistent file ${item.source} is missing under ${baseDir}`);
+    const destination = path.join(release, item.path);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.copyFile(source, destination);
+  }
+  if (definition.files.length) log(`Placed ${definition.files.length} persistent file(s) in the release`);
+}
+
+// Fills empty shared targets once from the live site's real folders (never from links), right before the switch.
+async function seedShared(definition, baseDir, liveRoot, log) {
+  if (!liveRoot) return;
+  for (const item of definition.shared) {
+    if (!item.seed) continue;
+    const target = path.join(baseDir, item.target);
+    const existing = await fs.readdir(target).catch(() => []);
+    if (existing.length) continue;
+    const live = path.join(liveRoot, item.path);
+    const stat = await fs.lstat(live).catch(() => null);
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) continue;
+    if (!(await fs.readdir(live)).length) continue;
+    await fs.mkdir(target, { recursive: true });
+    await fs.cp(live, target, { recursive: true, errorOnExist: false, force: false, verbatimSymlinks: true,
+      filter: async src => !(await fs.lstat(src)).isSymbolicLink() });
+    log(`Seeded shared ${item.target} from the live site's ${item.path}`);
+  }
+}
+
 async function sameFiles(a, b, files) {
   for (const file of files) {
     try {
@@ -380,6 +429,8 @@ async function runPipeline(deployment, site, definition, log, update) {
     for (const file of definition.forbiddenFiles) {
       if (fsSync.existsSync(path.join(release, file))) throw new Error(`The repository contains forbidden file ${file}`);
     }
+    const liveRoot = currentRelease ? null : liveRootOf(iis.physicalPath, definition.serve);
+    await placeFiles(definition, baseDir, release, currentRelease || liveRoot, log);
 
     const reused = new Set();
     for (const item of definition.reuse) {
@@ -419,6 +470,7 @@ async function runPipeline(deployment, site, definition, log, update) {
     }
 
     await update({ stage: 'prepare' });
+    await seedShared(definition, baseDir, liveRoot, log);
     await invoke('pipeline.ps1', {
       action: 'prepare', release, baseDir, appPoolName: iis.appPoolName, serveDir: target,
       shared: definition.shared.map(item => ({ link: item.path, target: item.target })), writable: definition.writable,
@@ -472,5 +524,5 @@ async function pipelineRefs({ id, branch }) {
 
 module.exports = {
   runPipeline, pipelineRefs, listRefs, resolveCommit, fetchMirror, releaseOf, pruneReleases, redactor, quoteCmd,
-  substitute, timestamp, runProcess, RELEASE_NAME,
+  substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared,
 };

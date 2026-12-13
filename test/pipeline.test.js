@@ -237,3 +237,41 @@ test('worker PowerShell scripts can run native tools and read their exit code', 
   ], { env, encoding: 'utf8', windowsHide: true });
   assert.match(output, /exit=0/);
 });
+
+test('persistent files are seeded once from the live site and copied into each release before the build', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const live = path.join(root, 'live'); const base = path.join(root, 'base'); const release = path.join(base, 'releases', 'r1');
+  fs.mkdirSync(path.join(live, 'public', 'uploads', 'a'), { recursive: true });
+  fs.mkdirSync(release, { recursive: true });
+  fs.writeFileSync(path.join(live, '.env.local'), 'TOKEN=live');
+  fs.writeFileSync(path.join(live, 'public', 'uploads', 'a', 'pic.png'), 'png');
+  const definition = parsePipeline(valid({
+    baseDir: base,
+    files: [{ path: '.env.local', source: 'shared\\.env.local' }],
+    shared: [{ path: 'public\\uploads', target: 'data\\uploads' }],
+  }));
+  const lines = [];
+  await pipeline.placeFiles(definition, base, release, live, line => lines.push(line));
+  assert.equal(fs.readFileSync(path.join(base, 'shared', '.env.local'), 'utf8'), 'TOKEN=live');
+  assert.equal(fs.readFileSync(path.join(release, '.env.local'), 'utf8'), 'TOKEN=live');
+  // Later releases use the stored copy, never the live site again.
+  fs.writeFileSync(path.join(live, '.env.local'), 'TOKEN=changed-live');
+  fs.writeFileSync(path.join(base, 'shared', '.env.local'), 'TOKEN=stored');
+  const release2 = path.join(base, 'releases', 'r2'); fs.mkdirSync(release2, { recursive: true });
+  await pipeline.placeFiles(definition, base, release2, live, () => {});
+  assert.equal(fs.readFileSync(path.join(release2, '.env.local'), 'utf8'), 'TOKEN=stored');
+
+  await pipeline.seedShared(definition, base, live, line => lines.push(line));
+  assert.equal(fs.readFileSync(path.join(base, 'data', 'uploads', 'a', 'pic.png'), 'utf8'), 'png');
+  fs.writeFileSync(path.join(live, 'public', 'uploads', 'a', 'late.png'), 'x');
+  await pipeline.seedShared(definition, base, live, () => {});
+  assert.ok(!fs.existsSync(path.join(base, 'data', 'uploads', 'a', 'late.png')), 'a non-empty target is never seeded again');
+
+  const missing = parsePipeline(valid({ baseDir: base, files: [{ path: 'secret.json', source: 'shared\\secret.json' }] }));
+  await assert.rejects(pipeline.placeFiles(missing, base, release2, null, () => {}), /secret\.json is missing/);
+  assert.throws(() => parsePipeline(valid({ baseDir: base, files: [{ path: 'x', source: 'releases\\x' }] })), /outside the releases/);
+  assert.equal(pipeline.liveRootOf('C:\\Projects\\site\\src', 'src'), 'C:\\Projects\\site');
+  assert.equal(pipeline.liveRootOf('C:\\Projects\\site', 'src'), null);
+  assert.equal(pipeline.liveRootOf('C:\\Projects\\site', ''), 'C:\\Projects\\site');
+});

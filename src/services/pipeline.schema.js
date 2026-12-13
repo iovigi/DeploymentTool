@@ -39,7 +39,12 @@ const pipeline = z.object({
   baseDir: absolute,
   serve: z.union([z.literal(''), relative]).default(''),
   keepReleases: z.number().int().min(2).max(20).default(5),
-  shared: z.array(z.object({ path: relative, target: relative })).max(20).default([]),
+  // Persistent folders linked into every release. With seed, an empty target is filled once from the live
+  // site's folder, so the first switch from a checkout-based site to releases keeps its existing uploads.
+  shared: z.array(z.object({ path: relative, target: relative, seed: z.boolean().default(true) })).max(20).default([]),
+  // Single files kept under baseDir (for example shared/.env.local) and copied into each release before the
+  // build steps. With seed, a missing source is taken once from the live site.
+  files: z.array(z.object({ path: relative, source: relative, seed: z.boolean().default(true) })).max(20).default([]),
   writable: z.array(relative).max(30).default([]),
   forbiddenFiles: z.array(relative).max(30).default(['.env', '.env.local', '.env.production']),
   requiredFiles: z.array(relative).max(30).default([]),
@@ -67,6 +72,13 @@ const pipeline = z.object({
     process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'].map(item => path.normalize(item).toLowerCase());
   if (system.some(item => base === item || base.startsWith(item + '\\'))) {
     ctx.addIssue({ code: 'custom', path: ['baseDir'], message: 'baseDir cannot be inside Windows or Program Files' });
+  }
+  const persistent = [...value.shared.map((entry, index) => ['shared', index, 'target', entry.target]),
+    ...value.files.map((entry, index) => ['files', index, 'source', entry.source])];
+  for (const [field, index, key, location] of persistent) {
+    if (/^releases([\\/]|$)/i.test(location)) {
+      ctx.addIssue({ code: 'custom', path: [field, index, key], message: 'Persistent data must live outside the releases folder' });
+    }
   }
   if (!value.branches.some(pattern => branchMatches([pattern], value.defaultBranch))) {
     ctx.addIssue({ code: 'custom', path: ['defaultBranch'], message: 'defaultBranch must match an allowed branch pattern' });
