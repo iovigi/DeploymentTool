@@ -440,7 +440,13 @@ async function runPipeline(deployment, site, definition, log, update) {
   };
 
   await update({ stage: 'inspect' });
-  const iis = await invoke('pipeline.ps1', { action: 'inspect', site: site.name, withEnvironment: definition.environment.fromAppPool });
+  const linkPath = definition.link ? path.join(baseDir, definition.link) : '';
+  const iis = await invoke('pipeline.ps1', {
+    action: 'inspect', site: site.name, withEnvironment: definition.environment.fromAppPool,
+    ...(linkPath && { link: { path: linkPath, baseDir } }),
+  });
+  const previousLink = linkPath ? iis.linkTarget || '' : '';
+  const linkSwitch = (expected, target) => linkPath ? { link: { path: linkPath, baseDir, expected, target } } : {};
   if (site.appPoolName && iis.appPoolName.toLowerCase() !== site.appPoolName.toLowerCase()) {
     throw new Error('The IIS site pool does not match the registered pool');
   }
@@ -448,6 +454,7 @@ async function runPipeline(deployment, site, definition, log, update) {
   const poolEnv = iis.environment || {};
   const redact = redactor({ ...poolEnv, ...definition.environment.variables });
   log(`Pipeline ${definition.file}: site ${iis.site}, pool ${iis.appPoolName}, currently serving ${iis.physicalPath}`);
+  if (linkPath) log(`Release link ${linkPath} currently points to ${previousLink || '(nothing)'}`);
   // Checked before anything is built: each service exists, is hosted by NSSM and does not run as LocalSystem.
   const previousServices = definition.services.length
     ? (await invoke('services.ps1', { action: 'inspect', services: definition.services.map(item => item.name) })).services
@@ -556,8 +563,12 @@ async function runPipeline(deployment, site, definition, log, update) {
     }
 
     await update({ stage: 'activate' });
-    await invoke('pipeline.ps1', { action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: iis.physicalPath, path: target });
+    await invoke('pipeline.ps1', {
+      action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: iis.physicalPath, path: target,
+      ...linkSwitch(previousLink, release),
+    });
     activated = true;
+    if (linkPath) log(`Pointed ${linkPath} to ${release}`);
     log(`Switched ${site.name} to ${target} and recycled ${iis.appPoolName}`);
 
     await update({ stage: 'verify' });
@@ -583,7 +594,10 @@ async function runPipeline(deployment, site, definition, log, update) {
     log(`Rolling back to ${iis.physicalPath}`);
     try {
       if (servicesTouched) await restoreServices(previousServices, definition, log);
-      await invoke('pipeline.ps1', { action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: target, path: iis.physicalPath });
+      await invoke('pipeline.ps1', {
+        action: 'activate', site: site.name, appPoolName: iis.appPoolName, expected: target, path: iis.physicalPath,
+        ...linkSwitch(release, previousLink),
+      });
       if (definition.health) await waitForHealth(definition.health, log, redact);
       await update({ rolledBack: true });
       log('Rollback completed; the previous release is serving again');
@@ -595,7 +609,8 @@ async function runPipeline(deployment, site, definition, log, update) {
 
   await update({ stage: 'cleanup' });
   await Site.updateOne({ _id: site._id }, { physicalPath: target, lastDeployedAt: new Date(), lastDeployedRef: `${branch}@${sha7}` });
-  await pruneReleases(definition, releasesDir, [release, currentRelease], log).catch(error => log('WARNING: release cleanup failed: ' + error.message));
+  // The release the link pointed to is the rollback target of the link, so it is kept like the previous release.
+  await pruneReleases(definition, releasesDir, [release, currentRelease, releaseOf(previousLink, releasesDir)], log).catch(error => log('WARNING: release cleanup failed: ' + error.message));
   await update({ stage: 'done' });
   log(`Deployment of ${branch} @ ${sha7} completed`);
   return commit;

@@ -189,6 +189,45 @@ try {
         if ($variables[0].GetAttributeValue('value') -ne '<local>& fixture') { throw 'IIS did not save the fixture secret' }
     } finally { $manager.Dispose() }
 
+    Write-Host 'Activating a release with a release link and rolling it back'
+    $base = Join-Path $root 'app'
+    $releaseA = Join-Path $base 'releases\20260101-000000-aaaaaaa'
+    $releaseB = Join-Path $base 'releases\20260102-000000-bbbbbbb'
+    foreach ($release in $releaseA, $releaseB) {
+        $null = New-Item -ItemType Directory -Path (Join-Path $release 'serve') -Force
+        Set-Content -LiteralPath (Join-Path $release 'serve\fixture.html') -Value (Split-Path $release -Leaf)
+    }
+    $link = @{ path = (Join-Path $base 'current'); baseDir = $base }
+    $inspected = Invoke-Helper 'pipeline.ps1' @{ action = 'inspect'; site = $site.name; link = $link } @('-ShowDiagnostic')
+    if ($inspected.linkTarget) { throw 'A missing release link was reported as pointing somewhere' }
+    $null = Invoke-Helper 'pipeline.ps1' @{
+        action = 'activate'; site = $site.name; appPoolName = $site.appPoolName; expected = $site.physicalPath
+        path = (Join-Path $releaseA 'serve'); link = $link + @{ expected = ''; target = $releaseA }
+    } @('-ShowDiagnostic')
+    $null = Invoke-Helper 'pipeline.ps1' @{
+        action = 'activate'; site = $site.name; appPoolName = $site.appPoolName; expected = (Join-Path $releaseA 'serve')
+        path = (Join-Path $releaseB 'serve'); link = $link + @{ expected = $releaseA; target = $releaseB }
+    } @('-ShowDiagnostic')
+    $inspected = Invoke-Helper 'pipeline.ps1' @{ action = 'inspect'; site = $site.name; link = $link }
+    if ($inspected.linkTarget -ne $releaseB -or $inspected.physicalPath -ne (Join-Path $releaseB 'serve')) { throw 'The release link or IIS path did not move to release B' }
+    if ((Get-Content -LiteralPath (Join-Path $link.path 'serve\fixture.html')) -ne (Split-Path $releaseB -Leaf)) { throw 'The release link does not serve release B' }
+    Assert-Http $hostname 49161 http
+    $stale = $false
+    try {
+        $null = Invoke-Helper 'pipeline.ps1' @{
+            action = 'activate'; site = $site.name; appPoolName = $site.appPoolName; expected = (Join-Path $releaseB 'serve')
+            path = (Join-Path $releaseA 'serve'); link = $link + @{ expected = $releaseA; target = $releaseA }
+        }
+    } catch { $stale = $true }
+    if (!$stale) { throw 'Activation accepted a release link that changed outside DeploymentTool' }
+    $null = Invoke-Helper 'pipeline.ps1' @{
+        action = 'activate'; site = $site.name; appPoolName = $site.appPoolName; expected = (Join-Path $releaseB 'serve')
+        path = $site.physicalPath; link = $link + @{ expected = $releaseB; target = '' }
+    } @('-ShowDiagnostic')
+    if (Test-Path -LiteralPath $link.path) { throw 'Rolling back to a site without a release link left the link in place' }
+    if (!(Test-Path -LiteralPath (Join-Path $releaseB 'serve\fixture.html'))) { throw 'Removing the release link removed release files' }
+    Assert-Http $hostname 49161 http
+
     Write-Host 'Sampling and restarting IIS on the isolated runner'
     $sample = Invoke-Helper 'monitor.ps1' @{}
     if ($sample.iis.sites.name -notcontains $site.name -or $sample.iis.services.name -notcontains 'WAS') {

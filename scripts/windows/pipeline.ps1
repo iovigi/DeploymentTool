@@ -3,7 +3,9 @@
 #   inspect  { site, withEnvironment }            -> pool, current root path, identity, optional pool variables
 #   prepare  { release, baseDir, appPoolName, shared[{link,target}], writable[], serveDir, readers[], privateFiles[] }
 #            -> junctions + ACLs; readers (service accounts) get read access to the release and its private files
-#   activate { site, appPoolName, expected, path } -> switch the root virtual directory and recycle the pool
+#   activate { site, appPoolName, expected, path, link? } -> switch the root virtual directory and recycle the pool
+#            link { path, baseDir, expected, target }: first repoints that junction under baseDir from expected to target
+#   inspect also returns linkTarget when given link { path, baseDir }
 param([switch]$ShowDiagnostic)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -51,6 +53,30 @@ function Grant-Access([string]$path, [string]$account, [string]$rights) {
     if ($LASTEXITCODE -ne 0) { Fail "Could not grant $rights on $path ($($output | Select-Object -Last 1))" }
 }
 
+# The release junction of a pipeline "link": a direct child of baseDir that is a junction or does not exist yet.
+function Get-ReleaseLink($link) {
+    $base = Get-FullPath $link.baseDir
+    $path = Get-FullPath $link.path
+    if ((Split-Path -Parent $path) -ne $base) { Fail 'The release link must be directly under the pipeline base directory' }
+    if ($path -ieq ($base + '\releases')) { Fail 'The release link cannot be the releases directory' }
+    Assert-NoReparseAncestors $base
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    $target = ''
+    if ($item) {
+        if (!($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -ne 'Junction') {
+            Fail "The release link exists and is not a junction: $path"
+        }
+        $target = ([string]@($item.Target)[0]).TrimEnd('\')
+        if ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
+    }
+    @{ path = $path; base = $base; target = $target }
+}
+
+function Set-ReleaseLink([string]$path, [string]$target) {
+    if ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path, $false) }   # a junction: removes only the link
+    $null = New-Item -ItemType Junction -Path $path -Target $target
+}
+
 $manager = $null
 try {
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -76,10 +102,12 @@ try {
                 }
             }
             $state = try { $root.website.State.ToString() } catch { 'Unknown' }
+            $linkTarget = ''
+            if ($request.link) { $linkTarget = (Get-ReleaseLink $request.link).target }
             @{
                 site = $root.website.Name; siteId = $root.website.Id; appPoolName = $poolName; state = $state
                 physicalPath = [Environment]::ExpandEnvironmentVariables($root.directory.PhysicalPath).TrimEnd('\')
-                identityType = $pool.ProcessModel.IdentityType.ToString(); environment = $environment
+                identityType = $pool.ProcessModel.IdentityType.ToString(); environment = $environment; linkTarget = $linkTarget
             } | ConvertTo-Json -Depth 4 -Compress
             exit 0
         }
@@ -154,8 +182,29 @@ try {
             if ($current -ne $request.expected) { Fail 'The IIS physical path changed outside DeploymentTool; inspect the site before retrying' }
             $target = Get-FullPath $request.path
             if (![IO.Directory]::Exists($target)) { Fail 'The target directory is missing' }
+            $link = $null
+            if ($request.link) {
+                $link = Get-ReleaseLink $request.link
+                if ($link.target -ne [string]$request.link.expected) { Fail 'The release link changed outside DeploymentTool; inspect it before retrying' }
+                if ($request.link.target) {
+                    $linkTarget = Get-FullPath $request.link.target
+                    if (![IO.Directory]::Exists($linkTarget)) { Fail 'The release link target is missing' }
+                    Assert-Inside $linkTarget ($link.base + '\releases')
+                    Assert-NoReparseAncestors $linkTarget
+                    Set-ReleaseLink $link.path $linkTarget
+                } elseif ([IO.Directory]::Exists($link.path)) {
+                    [IO.Directory]::Delete($link.path, $false)   # rollback to a site that had no link yet
+                }
+            }
             $root.directory.PhysicalPath = $target
-            $manager.CommitChanges()
+            try { $manager.CommitChanges() }
+            catch {
+                if ($link) {
+                    if ($link.target) { Set-ReleaseLink $link.path $link.target }
+                    elseif ([IO.Directory]::Exists($link.path)) { [IO.Directory]::Delete($link.path, $false) }
+                }
+                throw
+            }
             $pool = $manager.ApplicationPools[$request.appPoolName]
             if ($pool.State -eq 'Started') { $null = $pool.Recycle() } else { $null = $pool.Start() }
             '{"ok":true}'

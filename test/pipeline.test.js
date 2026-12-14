@@ -297,6 +297,32 @@ test('persistent files are seeded once from the live site and copied into each r
   assert.equal(pipeline.liveRootOf('C:\\Projects\\site', ''), 'C:\\Projects\\site');
 });
 
+test('a release link is one folder directly under baseDir that holds no persistent data', () => {
+  assert.equal(parsePipeline(valid({})).link, '');
+  const definition = parsePipeline(valid({ link: 'current' }));
+  assert.equal(definition.link, 'current');
+  assert.equal(summarize({ ...definition, file: 'demo.json' }).link, 'current');
+  const bad = [
+    { link: 'releases' }, { link: 'Releases' }, { link: 'releases\\current' }, { link: 'a\\current' }, { link: 'a/current' },
+    { link: '..' }, { link: 'C:\\Sites\\Demo\\current' },
+    { link: 'shared', shared: [{ path: 'uploads', target: 'shared\\uploads' }] },
+    { link: 'data', files: [{ path: '.env', source: 'data/.env' }] },
+  ];
+  for (const overrides of bad) assert.throws(() => parsePipeline(valid(overrides)), undefined, JSON.stringify(overrides));
+});
+
+test('release cleanup keeps the release a link pointed to before the deployment', { skip: process.platform !== 'win32' }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const releases = path.join(dir, 'releases');
+  const names = ['20260101-000000-aaaaaaa', '20260102-000000-bbbbbbb', '20260103-000000-ccccccc', '20260104-000000-ddddddd'];
+  for (const name of names) fs.mkdirSync(path.join(releases, name), { recursive: true });
+  // The site was served from outside releases (no previous release), the link pointed to the oldest release.
+  await pipeline.pruneReleases({ keepReleases: 2, shared: [] }, releases,
+    [path.join(releases, names[3]), null, pipeline.releaseOf(path.join(releases, names[0]), releases)], () => {});
+  assert.deepEqual(fs.readdirSync(releases).sort(), [names[0], names[3]]);
+});
+
 test('services and migrate steps validate, and the summary shows names only', () => {
   const definition = parsePipeline(valid({
     services: [{ name: 'demo-api', application: '.venv\\Scripts\\python.exe' }, { name: 'demo-worker', application: '.venv\\Scripts\\python.exe', directory: 'worker' }],

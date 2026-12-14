@@ -40,6 +40,10 @@ const pipeline = z.object({
   branches: z.array(branchPattern).min(1).max(20).default(['*']),
   baseDir: absolute,
   serve: z.union([z.literal(''), relative]).default(''),
+  // A directory junction under baseDir (for example "current") that the activation points at the new release root,
+  // and a rollback points back. For sites whose server-wide registrations (IIS FastCGI applications, Windows
+  // services) name a stable path rather than a release folder.
+  link: z.union([z.literal(''), relative]).default(''),
   keepReleases: z.number().int().min(2).max(20).default(5),
   // Persistent folders linked into every release. With seed, an empty target is filled once from the live
   // site's folder, so the first switch from a checkout-based site to releases keeps its existing uploads.
@@ -98,6 +102,16 @@ const pipeline = z.object({
   for (const [field, index, key, location] of persistent) {
     if (/^releases([\\/]|$)/i.test(location)) {
       ctx.addIssue({ code: 'custom', path: [field, index, key], message: 'Persistent data must live outside the releases folder' });
+    }
+  }
+  if (value.link) {
+    const link = value.link.toLowerCase().replace(/\//g, '\\');
+    const reserved = [...value.shared.map(entry => entry.target), ...value.files.map(entry => entry.source)]
+      .map(item => item.toLowerCase().replace(/\//g, '\\'));
+    if (/^releases(\\|$)/.test(link) || link.includes('\\')) {
+      ctx.addIssue({ code: 'custom', path: ['link'], message: 'link must be a single folder name directly under baseDir, outside releases' });
+    } else if (reserved.some(item => item === link || item.startsWith(link + '\\'))) {
+      ctx.addIssue({ code: 'custom', path: ['link'], message: 'link cannot hold shared data or persistent files' });
     }
   }
   const names = value.services.map(item => item.name.toLowerCase());
@@ -165,7 +179,7 @@ function summarize(definition) {
   return {
     site: definition.site, file: definition.file, description: definition.description || '',
     repository: definition.repository, defaultBranch: definition.defaultBranch, branches: definition.branches,
-    baseDir: definition.baseDir, serve: definition.serve, keepReleases: definition.keepReleases,
+    baseDir: definition.baseDir, serve: definition.serve, link: definition.link, keepReleases: definition.keepReleases,
     usesCredential: Boolean(definition.credential),
     credential: definition.credential || null,
     steps: definition.steps.map(item => item.name), verify: definition.verify.map(item => item.name),
