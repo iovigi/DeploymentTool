@@ -149,7 +149,9 @@ async function listSites(user) {
   const states = new Map((snapshot.status === 'online' ? snapshot.iis?.sites || [] : [])
     .map(site => [site.name.toLowerCase(), site.state]));
   const pipelineBySite = new Map(pipelines.map(item => [item._id, item.summary]));
+  const telemetry = require('../telemetry/store').getStore().statuses(sites.map(site => String(site._id)));
   return sites.map(site => ({
+    telemetry: telemetry[String(site._id)],
     ...site,
     iisState: (!site.iisImport || site.iisImport.server === snapshot.iis?.server) &&
       states.get(site.name.toLowerCase()) || 'Unknown',
@@ -170,6 +172,7 @@ async function siteHealth(siteId, user) {
     siteId: site._id, name: site.name, iisState: native?.state || 'Unknown',
     workerStatus: snapshot.status, sampledAt: snapshot.sampledAt, provisioning: Boolean(site.provisioning),
     lastDeployedAt: site.lastDeployedAt,
+    telemetry: require('../telemetry/store').getStore().statuses([String(site._id)])[String(site._id)],
   };
 }
 

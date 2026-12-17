@@ -16,6 +16,7 @@ async function start() {
     require('./src/models/AuthSession').createIndexes(),
     require('./src/models/AuthAttempt').createIndexes(),
   ]);
+  require('./src/telemetry/store').startRetention();
   const endpoint = process.env.PORT || '3000';
   const listening = () => console.log('DeploymentTool listening');
   if (/^\d+$/.test(endpoint)) {

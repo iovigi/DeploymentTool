@@ -21,6 +21,8 @@ app.use((req, res, next) => {
 });
 app.post('/api/github/webhook', express.raw({ type: 'application/json', limit: '2mb', inflate: false }),
   require('./services/github.service').receive);
+const telemetry = require('./telemetry/routes');
+app.use('/otlp', telemetry.receiver);
 app.use(express.json({ limit: '128kb', inflate: false }));
 app.use((req, res, next) => {
   req.body = req.body || {};
@@ -31,6 +33,7 @@ app.get('/healthz', (req, res) => {
   if (mongoose.connection.readyState !== 1) return res.sendStatus(503);
   res.set('X-DeploymentTool-Health', 'ready').status(200).end();
 });
+app.use('/api/telemetry', telemetry.api);
 app.use('/api/auth', require('./routes/auth.routes'));
 app.use('/api/sites', require('./routes/sites.routes'));
 app.use('/api/deployments', require('./routes/deployments.routes'));

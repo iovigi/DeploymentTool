@@ -46,6 +46,19 @@ function createMcpServer(user, Server = McpServer) {
     return server;
   }
 
+  const telemetry = require('../telemetry/service');
+  tool('search_telemetry', 'Search OTLP logs, traces and metrics using full-text terms, site, service, source, severity, trace ID and UTC epoch-millisecond time range. Returns paginated results.',
+    telemetry.filter, args => telemetry.search(args,user), true);
+  tool('get_telemetry_trace', 'Get correlated spans and logs by trace ID within authorized projects; page using offset and limit.',
+    telemetry.filter.extend({traceId:z.string().regex(/^[a-f0-9]{32}$/i)}), args => telemetry.search(args,user), true);
+  tool('get_telemetry_overview', 'Read observed HTTP request counts, errors, latency, minute buckets and latest OTLP metric series for a site or source.',
+    telemetry.filter, args => telemetry.overview(args,user), true);
+  tool('get_telemetry_site_status', 'Read scoped live telemetry status for registered sites; critical stays latched until acknowledged.',
+    z.object({}), () => telemetry.statuses(user), true);
+  tool('list_telemetry_sources', 'List telemetry sources visible to this connection, without ingestion credentials.',
+    z.object({}), () => telemetry.sources(user), true);
+  if (canConfigureProject(user)) tool('acknowledge_telemetry_alert', 'Acknowledge the current telemetry alert for an authorized site.',
+    service.siteId, ({id}) => telemetry.acknowledge(id,user));
   tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), () => service.listSites(user), true);
   tool('get_site_health', 'Read a site’s last sampled IIS state, sample freshness and deployment time',
     service.siteId, ({ id }) => service.siteHealth(id, user), true);
@@ -196,4 +209,4 @@ async function serveMcp(req, res) {
   await transport.handleRequest(req, res, req.body);
 }
 
-module.exports = { handleMcp };
+module.exports = { handleMcp, createMcpServer };
