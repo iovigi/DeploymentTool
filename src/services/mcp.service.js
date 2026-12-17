@@ -121,7 +121,12 @@ function createMcpServer(user, Server = McpServer) {
       'script.run', service.scriptInput);
     queue('bind_vault_secret', 'Bind a Vault entry to a site environment variable. Pass null to detach.',
       'site.secret', service.secretBinding);
+    queue('set_vault_entry', 'Create a Vault entry or change its value. The value is sealed before the job is queued and is never returned. ' +
+      'A change is reapplied to every site environment variable bound to the entry, and those application pools recycle.',
+      'vault.set', service.secretInput);
     tool('list_vault', 'List Vault entry names and service types', z.object({}), service.listVault, true);
+    tool('get_site_secrets', 'List a site’s environment variables and the Vault entries bound to them (names only, never values)',
+      service.siteId, ({ id }) => service.siteSecrets(id), true);
     tool('list_operations', 'List recent worker jobs and results', z.object({}), service.listOperations, true);
     tool('get_operation', 'Read a worker job and its result', service.siteId, async ({ id }) => {
       const value = await service.getOperation(id);

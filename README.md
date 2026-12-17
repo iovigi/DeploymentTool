@@ -251,7 +251,7 @@ The worker manages a delimited section in `%SystemRoot%\System32\drivers\etc\hos
 
 ## Vault
 
-A super admin adds or rotates a database connection string, SMTP credential, or other service secret in **Vault**. The API seals values with AES-256-GCM before putting jobs in MongoDB. List responses expose names and types. In **Sites → Secrets**, attach an entry to a site-specific variable such as `DATABASE_URL`, `SMTP_PASSWORD` or `CONNECTIONSTRINGS__DEFAULT`. Applications read the value from the pool's process environment. Rotation reapplies existing bindings. If a rotation partially fails, the job names affected sites. Reapply it after resolving the reported problem.
+A super admin adds or rotates a database connection string, SMTP credential, or other service secret in **Vault**. The API seals values with AES-256-GCM before putting jobs in MongoDB. List responses expose names and types. In **Sites → Secrets**, attach an entry to a site-specific variable such as `DATABASE_URL`, `SMTP_PASSWORD` or `CONNECTIONSTRINGS__DEFAULT`. Applications read the value from the pool's process environment. Use Vault entries for a site's whole runtime configuration, not only secrets: one entry per variable (for example `shop.site-url` bound to `SITE_URL`) replaces a `.env` file in the release. To edit a value, choose **Change value** next to the entry; values are write-only and never shown again. Rotation reapplies existing bindings and recycles the affected pools. If a rotation partially fails, the job names affected sites. Reapply it after resolving the reported problem.
 
 IIS needs the actual value at runtime, so protect `applicationHost.config`, IIS configuration history and their backups with the same care as other server secrets. Scope each database or service credential to the site and its required permissions.
 
@@ -339,7 +339,7 @@ The Streamable HTTP endpoint supports the [MCP 2026-07-28 revision](https://mode
 
 A connection cannot exceed the issuing account's current role or project access. Revoke a connection in **My connections**. Scoped tokens and OAuth grants expire after 30 days. OAuth clients can refresh their one-hour access token until the grant expires. Account changes that invalidate sign-in also invalidate its MCP connections.
 
-Network tools for super admins include `add_iis_binding`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and Cloudflare DNS tools. Use the dashboard or REST for new Vault secret values and mailbox passwords. Give the MCP client only the Vault entry name when binding secrets to a site.
+Network tools for super admins include `add_iis_binding`, `configure_hmail_domain`, `configure_mailbox_forwarding`, `configure_mail_alias`, `read_windows_hosts`, `update_windows_hosts`, `preview_dns_records` and Cloudflare DNS tools. `set_vault_entry` creates a Vault entry or changes its value; the value is sealed before the job is queued, never returned, and reapplied to every bound site variable. `get_site_secrets` lists a site's variable and entry names. A value passed to `set_vault_entry` travels through the MCP client and its model provider, so prefer the dashboard for credentials you do not want there. Use the dashboard or REST for mailbox passwords.
 
 ## Development and verification
 

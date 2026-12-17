@@ -1153,8 +1153,7 @@ async function vaultPage() {
     const [entries, github] = await Promise.all([api('GET', '/management/vault'), api('GET', '/management/github')]);
     if (state.page !== 'vaultPage') return;
     content.innerHTML = `<div class="space-y-4">${githubPanel(github)}<div class="${panelStyle}">${entries.length ?
-      table(['Name', 'Type', 'Updated'], entries.map(entry => [entry.name, entry.github ? 'GitHub sign-in' : entry.kind, fmtDate(entry.updatedAt)])) :
-      'No Vault entries yet.'}</div></div>`;
+      vaultTable(entries) : 'No Vault entries yet.'}</div></div>`;
     const form = document.getElementById('github-connect');
     if (form) form.onsubmit = async event => {
       event.preventDefault();
@@ -1182,15 +1181,31 @@ async function disconnectGitHub(id, name) {
   vaultPage();
 }
 
-function openVaultForm() {
+// Values are write-only: "Change value" replaces an entry's value and reapplies it to the site variables bound to it.
+function vaultTable(entries) {
+  return `<div class="overflow-auto"><table class="w-full text-left text-sm">
+    <thead class="text-slate-500"><tr>${['Name', 'Type', 'Updated', ''].map(header => `<th class="p-2">${header}</th>`).join('')}</tr></thead>
+    <tbody class="divide-y divide-slate-100">${entries.map(entry => `<tr>
+      <td class="px-2 py-2 align-top">${escHtml(entry.name)}</td>
+      <td class="px-2 py-2 align-top">${escHtml(entry.github ? 'GitHub sign-in' : entry.kind)}</td>
+      <td class="px-2 py-2 align-top">${escHtml(fmtDate(entry.updatedAt))}</td>
+      <td class="px-2 py-2 text-right">${entry.github ? '' : `<button class="${secondaryButton}" data-action="openVaultForm"
+        data-name="${escHtml(entry.name)}" data-kind="${escHtml(entry.kind)}">Change value</button>`}</td></tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function openVaultForm(_id, name, element) {
+  const kind = element?.dataset.kind || 'database';
+  const option = (value, label) => `<option value="${value}"${value === kind ? ' selected' : ''}>${label}</option>`;
   openModal(`<div class="p-6">
-    <h2 class="font-semibold mb-4">Add or rotate a Vault secret</h2>
+    <h2 class="font-semibold mb-4">${name ? `Change Vault value for ${escHtml(name)}` : 'Add or rotate a Vault secret'}</h2>
+    ${name ? '<p class="text-sm text-slate-500 mb-3">The new value replaces the old one and is reapplied to every site variable bound to this entry. Those application pools recycle.</p>' : ''}
     <form id="vault-form" class="space-y-3">
-      <label class="block text-sm">Name<input name="name" required maxlength="64" placeholder="orders-db" class="${inputStyle}"></label>
+      <label class="block text-sm">Name<input name="name" required maxlength="64" placeholder="orders-db" value="${escHtml(name || '')}"${name ? ' readonly' : ''} class="${inputStyle}"></label>
       <label class="block text-sm">Type<select name="kind" class="${inputStyle}">
-        <option value="database">Database</option><option value="smtp">SMTP</option><option value="service">Other service</option>
+        ${option('database', 'Database')}${option('smtp', 'SMTP')}${option('service', 'Other service')}
       </select></label>
-      <label class="block text-sm">Secret value<input name="value" type="password" autocomplete="new-password" required class="${inputStyle}"></label>
+      <label class="block text-sm">${name ? 'New value' : 'Secret value'}<input name="value" type="password" autocomplete="new-password" required class="${inputStyle}"></label>
       <div class="text-red-700 text-sm" data-error></div>
       <button class="${buttonStyle}">Queue save</button>
     </form>

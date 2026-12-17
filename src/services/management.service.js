@@ -15,8 +15,10 @@ const id = z.string().regex(/^[a-f0-9]{24}$/i);
 const name = z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$/);
 const taskHash = z.string().regex(/^[a-f0-9]{64}$/);
 const secretName = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/);
+// MONGODB_URI and JWT_SECRET are ordinary application settings here: the dashboard's and worker's own pools are
+// protected (IIS_PROTECTED_SITES / IIS_PROTECTED_POOLS) and never receive Vault bindings.
 const environment = z.string().regex(/^[A-Z_][A-Z0-9_]{0,63}$/)
-  .refine(value => !/^(?:PATH$|PATHEXT$|COMSPEC$|SYSTEMROOT$|WINDIR$|TEMP$|TMP$|IIS_|APP_POOL_|ASPNETCORE_|DOTNET_|COR_|CORECLR_|NODE_|GIT_|PSMODULEPATH$|MONGODB_URI$|JWT_SECRET$|VAULT_KEY$)/.test(value),
+  .refine(value => !/^(?:PATH$|PATHEXT$|COMSPEC$|SYSTEMROOT$|WINDIR$|TEMP$|TMP$|IIS_|APP_POOL_|ASPNETCORE_|DOTNET_|COR_|CORECLR_|NODE_|GIT_|PSMODULEPATH$|VAULT_KEY$)/.test(value),
     'Use an application-specific environment variable');
 const repo = z.string().max(500).refine(value => {
   if (!value) return true;
@@ -200,8 +202,15 @@ function listVault() {
   return VaultEntry.find().sort({ name: 1 }).lean();
 }
 
+// Variable and Vault entry names bound to a site; values stay in the Vault and the application pool.
+async function siteSecrets(siteIdValue) {
+  const site = await Site.findById(id.parse(siteIdValue)).select('name secretBindings').lean();
+  if (!site) throw new Error('Site not found');
+  return { siteId: String(site._id), name: site.name, bindings: site.secretBindings || {} };
+}
+
 module.exports = {
   enqueue, schemas, iisInventory, iisImport, siteBinding, siteCreate, siteUpdate, siteId, secretBinding, scriptInput, restartInput, secretInput,
-  hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault,
+  hashScript, gitRef, repo, environment, secretName, listSites, serverSnapshot, listOperations, getOperation, listVault, siteSecrets,
   siteHealth, queueSiteProbe, siteProbeResult, getMailInspection,
 };

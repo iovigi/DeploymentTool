@@ -39,6 +39,10 @@ test('validates HTTPS, dangerous environment overrides and exact script approval
   assert.equal(schemas['iis.restart'].safeParse({ confirm: 'true' }).success, false);
   assert.equal(environment.safeParse('PATH').success, false);
   assert.equal(environment.safeParse('SMTP_PASSWORD').success, true);
+  assert.equal(environment.safeParse('MONGODB_URI').success, true);
+  assert.equal(environment.safeParse('JWT_SECRET').success, true);
+  assert.equal(environment.safeParse('VAULT_KEY').success, false);
+  assert.equal(environment.safeParse('NODE_OPTIONS').success, false);
   assert.equal(hashScript('\uFEFF# hello\r\n'), hashScript('# hello\n'));
   assert.notEqual(hashScript('# hello'), hashScript('# hello\n'));
 });
@@ -149,6 +153,20 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   const job = await Operation.findById(vault.data._id).select('+payload');
   assert.equal(open(job.payload), 'private fixture');
   assert.ok(!JSON.stringify(job.payload).includes('private fixture'));
+
+  const mcpVault = await mcp(admin, 'tools/call', {
+    name: 'set_vault_entry', arguments: { name: 'shop.site-url', kind: 'service', value: 'https://shop.example' },
+  });
+  const mcpVaultJob = await Operation.findById(JSON.parse(mcpVault.data.result.content[0].text)._id).select('+payload');
+  assert.equal(mcpVaultJob.kind, 'vault.set');
+  assert.equal(open(mcpVaultJob.payload), 'https://shop.example');
+  assert.ok(!JSON.stringify(mcpVaultJob.payload).includes('shop.example'));
+  assert.ok(!(await mcp(operator, 'tools/list')).data.result.tools.some(tool => tool.name === 'set_vault_entry'));
+
+  const bound = await Site.create({ name: 'Bound', physicalPath: 'C:\\Sites\\bound', secretBindings: { SITE_URL: 'shop.site-url' } });
+  const secrets = await mcp(admin, 'tools/call', { name: 'get_site_secrets', arguments: { id: bound.id } });
+  assert.deepEqual(JSON.parse(secrets.data.result.content[0].text).bindings, { SITE_URL: 'shop.site-url' });
+  await bound.deleteOne();
 
   const site = await Site.create({ name: 'Test', physicalPath: 'C:\\Sites\\test', gitRepo: 'https://example.org/test.git' });
   const deployment = await request('/api/deployments', {
