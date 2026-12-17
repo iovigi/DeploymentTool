@@ -20,7 +20,7 @@ flowchart LR
 
 ## Requirements
 
-- 64-bit Node.js 22 or later, Git, and Windows PowerShell 5.1.
+- 64-bit Node.js 22.13 or later, Git, and Windows PowerShell 5.1.
 - IIS 10 with IIS Management Scripts and Tools. The dashboard's included configuration uses iisnode and IIS URL Rewrite. Match the Node and iisnode bitness.
 - MongoDB 6 or later on a service that stays available when IIS restarts. Enable MongoDB authentication and use TLS when traffic crosses hosts.
 - An IIS application pool identity for the dashboard and a separate Windows service identity with the permissions required to change IIS, read event logs and write under the managed sites root.
@@ -374,3 +374,93 @@ The Windows smoke test provisions a disposable IIS site, checks HTTP and HTTPS, 
 The Windows checks also cover scanning native IIS site IDs and bindings, verifying the worker's server identity with local IIS diagnostics enabled for the test, appending an IIS hostname while keeping other bindings, replacing an isolated hosts fixture with a backup, and creating and updating mail domains, mailboxes, aliases and forwarding with an installed hMailServer, including a check that rejects a local forwarding loop. Cloudflare requests are covered by a provider fixture in the MongoDB integration tests.
 
 Update this README alongside changes to functionality, configuration, APIs and verification.
+
+## Application observability (OpenTelemetry)
+
+The **Observability** dashboard receives application logs, distributed traces and metrics through OTLP/HTTP.
+It uses a separate local SQLite database in WAL mode with FTS5 text indexing, not the deployment MongoDB
+database. No external Seq, Grafana or Elasticsearch service is required. The dashboard needs Node.js
+22.13+ (Node.js 24 LTS recommended) and a durable, writable absolute `TELEMETRY_DB_PATH` outside
+the IIS document root and Git checkout. On Windows the default is
+`%ProgramData%\DeploymentTool\telemetry\telemetry.sqlite`; on other systems it is
+`~/.deploymenttool/telemetry/telemetry.sqlite`. Do not put this database on an SMB/network share.
+The directory must be private to the dashboard process and trusted administrators.
+
+### Register an application
+
+1. Sign in as super administrator, open **Observability → Add OTLP source** and name the source.
+2. Select a registered site or leave it **Unlinked** for an external application. Each source has its own
+   write-only random credential, displayed once. It is stored as a SHA-256 hash in SQLite. Service
+   names from untrusted telemetry never create or change site associations.
+3. Copy the SDK configuration displayed in the dashboard. For example, in the application's environment:
+
+```dotenv
+OTEL_SERVICE_NAME=checkout-api
+OTEL_EXPORTER_OTLP_ENDPOINT=https://deploy.example.com/otlp
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20YOUR_SOURCE_TOKEN
+```
+
+Enable the OpenTelemetry log, trace and metric exporters in your application's SDK. Instrument
+incoming HTTP requests, runtime/process metrics, and outgoing dependencies. The endpoint accepts
+POST `/otlp/v1/logs`, `/otlp/v1/traces` and `/otlp/v1/metrics` with
+`application/x-protobuf` or `application/json` (including gzip, up to 4 MiB decompressed).
+Use the standard OTLP/HTTP base endpoint above, not the full signal path, unless setting a
+signal-specific endpoint. An OTLP/gRPC-only application can send to a local OpenTelemetry Collector
+configured with an OTLP gRPC receiver and an `otlphttp` exporter pointing to the same DeploymentTool
+endpoint and source Authorization header. There is no native gRPC listener in IIS/iisnode.
+
+The source list allows administrators to change the association for **future** records or revoke a
+credential; deleting a registered site makes associated historical data unlinked and hidden from
+project users. Records retain their original site association if a source is reassigned. Create a
+new source to rotate a credential. Do not share source keys between unrelated applications.
+
+### Logs, traces, monitoring and alerts
+
+* Search any signal by site, source, service.name, severity, time, operation/instrument, trace ID,
+  and full-text tokens (AND search across messages, names and structured attributes). Select a trace ID
+  to correlate logs and spans, and inspect details for attributes, exception events and span links.
+* Logs map OpenTelemetry ERROR (17–20) and FATAL (21–24, including Critical) severities. Failed
+  spans and HTTP 5xx spans are errors. An error highlights the linked site in pulsing red for 15 minutes.
+  A critical log latches solid red until a project administrator explicitly acknowledges it.
+  Unlinked sources cannot affect site alerts. Dashboard/Sites refresh status every 10 seconds.
+  An application with no received sample for five minutes is marked stale, not healthy.
+* Monitoring defaults to the last hour: observed HTTP server spans, error count, average/max latency
+  and minute buckets. Span-derived counts may undercount if sampling is enabled. Standard HTTP duration
+  histogram metrics provide independent request counts; delta points are summed and cumulative counters
+  use per-stream baseline subtraction and reset detection. Unknown baselines are omitted and different
+  instruments are reported separately to avoid silently double-counting. Counts are attributed to the
+  ending sample time, so arbitrary range boundaries are approximate.
+* Latest metric series include application-exported CPU, RAM, GC, runtime, request, and other custom
+  measurements with original units; select the metric name to examine its historical samples. No
+  instrumentation is installed in applications automatically. Existing IIS/worker health remains independent.
+* All three signals have a rolling 30-day retention. Expired records are immediately excluded from
+  queries and cleaned at startup and every minute, including FTS entries. Records older than the window
+  or more than five minutes in the future are rejected. SQLite reuses freed pages; disk files need not
+  shrink immediately. Critical alert acknowledgment state is metadata and persists even after event
+  expiration. Redaction covers common secret attribute keys; never put credentials, personal information
+  or request bodies in log messages or free-form trace fields. Restrict access to the DB/WAL and backups,
+  and apply the same retention to any copies.
+
+### REST and MCP
+
+All telemetry reads enforce the existing project scope. Only super administrators can view unlinked
+data or create, associate and revoke ingestion sources. Project administrators can acknowledge alerts
+on sites they can access. The ingestion key has no dashboard or MCP rights.
+
+Authenticated REST endpoints:
+
+* `GET /api/telemetry/search` (filters `siteId` or `unlinked`, `kind=logs|traces|metrics`,
+  `q`, `sourceId`, `service`, `name`, `traceId`, `minSeverity`, `from`, `to`, `limit`, `offset`;
+  times are UTC Unix milliseconds).
+* `GET /api/telemetry/overview`, `GET /api/telemetry/site-status`,
+  `GET /api/telemetry/sources`.
+* `POST /api/telemetry/sources` with `{name, siteId?}`;
+  `PUT /api/telemetry/sources/:id` with `{siteId}` (null unlinks);
+  `DELETE /api/telemetry/sources/:id` revokes the key.
+* `POST /api/telemetry/sites/:id/acknowledge`.
+
+MCP tools: `search_telemetry`, `get_telemetry_trace`, `get_telemetry_overview`,
+`get_telemetry_site_status`, `list_telemetry_sources` and
+`acknowledge_telemetry_alert` (admin roles only). Existing `list_sites` and `get_site_health`
+also return telemetry status. Reconnect or refresh tool discovery in MCP clients after upgrading.

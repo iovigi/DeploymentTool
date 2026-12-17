@@ -11,7 +11,7 @@ Give Claude Code the following task from the project checkout:
 1. Work in Windows PowerShell 5.1 on the server, or through an already configured WinRM, SSH or other authorized administrative channel. If access is missing or the target is unclear, ask for the channel or the missing parameters. Run commands only on the confirmed machine.
 2. Determine whether DeploymentTool is already running. Record the machine name, directory, IIS site, application pool, HTTPS address, worker service and the path to its configuration. For an existing installation, use the real names and directories. The example values below are placeholders.
 3. Check the chosen commit from `main` in [GitHub Actions](https://github.com/iovigi/DeploymentTool/actions). Use the full SHA of the approved version with a successful **Windows IIS smoke test** and pin it for the whole deployment.
-4. Check 64-bit Node.js 22 or later, Git, IIS 10 with IIS Management Scripts and Tools, IIS URL Rewrite, and iisnode matching the Node.js architecture. Check access to an authenticated MongoDB 6+ from both the dashboard and the worker. Use TLS for MongoDB on another machine.
+4. Check 64-bit Node.js 22.13 or later (24 LTS recommended), Git, IIS 10 with IIS Management Scripts and Tools, IIS URL Rewrite, and iisnode matching the Node.js architecture. Check access to an authenticated MongoDB 6+ from both the dashboard and the worker. Use TLS for MongoDB on another machine.
 5. Obtain the required secrets from an approved store or from the local administrator. Keep them in the protected files or in the process environment. In Git, chat and the report, record only setting names and verification results.
 
 ## 2. First installation
@@ -35,6 +35,17 @@ if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
 Create `.env` from the [template](.env.example). Set `MONGODB_URI`, `JWT_SECRET`, `VAULT_KEY` and `PUBLIC_ORIGIN` with the exact HTTPS origin and no trailing slash. Generate separate random values for JWT and Vault. The Vault key is 64 hexadecimal characters and is backed up separately from MongoDB. IIS supplies `PORT` as a named pipe. Keep `AUTH_ALLOW_INSECURE_LOOPBACK=false` in production.
 
 Create a protected `C:\ProgramData\DeploymentTool\worker.env`. Configure the same database and the same `VAULT_KEY`, a separate local `IIS_SITES_ROOT`, the real dashboard site and pool names in `IIS_PROTECTED_SITES` and `IIS_PROTECTED_POOLS`, and `IIS_HEALTH_URL` and `IIS_HEALTH_HOST`. Use a loopback address ending in `/healthz` and a binding that returns HTTP 200 directly. For HTTPS, the name and trusted certificate must match the worker's check. For a local HTTP probe, use a binding restricted to loopback. Leave `ALLOW_IIS_RESTART` and `ALLOW_HOSTS_MANAGEMENT` disabled until these features are explicitly requested. [Full list of settings](README.md#configuration)
+
+### Local telemetry storage (required on install or upgrade)
+
+Before starting the dashboard, create a private durable directory outside the IIS site and release
+checkout. Set `TELEMETRY_DB_PATH` in the dashboard's protected `.env` to an absolute local path,
+for example `C:\ProgramData\DeploymentTool\telemetry\telemetry.sqlite`. Grant Modify rights
+to the **actual DeploymentTool IIS application pool identity** on that directory only, including
+its SQLite WAL/SHM files. Do not grant the hosted sites or anonymous users permissions to this
+directory. Preserve the directory and its source credentials across updates; do not copy it into
+a public web root. Monitor free disk space. Telemetry payloads expire after 30 days; ensure any
+backup policy for this database follows the same privacy/retention requirements.
 
 ### IIS and Windows service
 

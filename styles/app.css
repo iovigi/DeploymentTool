@@ -219,3 +219,25 @@
 }
 
 @tailwind utilities;
+
+.telemetry-filters {display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}
+.telemetry-filters label {display:grid;gap:4px;font-size:.8rem;font-weight:600}
+.telemetry-filters input,.telemetry-filters select,.telemetry-source select {width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:white;color:#1e293b;font-size:.85rem}
+.telemetry-status {font-size:.75rem;display:block;margin-top:3px}
+.telemetry-status[data-status=critical],.telemetry-status[data-status=error] {color:#b91c1c;font-weight:700}
+[data-telemetry-status=error] {background:#fee2e2!important;animation:telemetry-pulse 2s infinite}
+[data-telemetry-status=critical] {background:#fecaca!important;box-shadow:inset 4px 0 #b91c1c}
+@keyframes telemetry-pulse {50%{background:#fff!important}}
+@media(prefers-reduced-motion:reduce){[data-telemetry-status=error]{animation:none}}
+.telemetry-status[data-status=healthy]{color:#15803d}
+.telemetry-status[data-status=stale],.telemetry-status[data-status=no-data]{color:#64748b}
+.telemetry-site-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;padding:12px}
+.telemetry-site-grid article {padding:10px;border:1px solid #e2e8f0;border-radius:7px;overflow-wrap:anywhere}
+.telemetry-message{max-width:420px;white-space:pre-wrap;overflow-wrap:anywhere}
+.telemetry-detail{white-space:pre-wrap;overflow-wrap:anywhere;max-height:55vh;overflow:auto;background:#f1f5f9;padding:12px;font-size:.75rem}
+tr[data-level=critical],tr[data-level=error]{background:#fee2e2}
+.telemetry-source{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:10px;border-bottom:1px solid #e2e8f0;padding:12px 0}
+.telemetry-chart{max-height:330px;overflow:auto}
+.telemetry-bar{display:grid;grid-template-columns:90px minmax(70px,1fr) 150px;align-items:center;gap:10px;font-size:.75rem;margin:5px 0}
+.telemetry-bar progress{width:100%;accent-color:#4f46e5}
+@media(max-width:600px){.telemetry-source{grid-template-columns:1fr}.telemetry-bar{grid-template-columns:70px 1fr 90px}}

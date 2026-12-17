@@ -177,12 +177,12 @@ function navigate(page) {
     if (selected) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
-  const titles = { dashboard: 'Dashboard', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users', mcpConnections: 'MCP Connections' };
+  const titles = { dashboard: 'Dashboard', telemetry: 'Observability', sites: 'Sites', deployments: 'Deployments', scripts: 'Scripts', serverPage: 'Server', dnsPage: 'DNS', mailPage: 'Mail', hostsPage: 'Windows Hosts', vaultPage: 'Vault', operations: 'Worker jobs', users: 'Users', mcpConnections: 'MCP Connections' };
   const title = document.getElementById('page-title');
   title.textContent = titles[page] || page;
   title.focus({ preventScroll: true });
   document.getElementById('page-action').replaceChildren();
-  const pages = { dashboard, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage, mcpConnections };
+  const pages = { dashboard, telemetry, sites, deployments, scripts, serverPage, vaultPage, operations, users, dnsPage, mailPage, hostsPage, mcpConnections };
   pages[page]?.();
 }
 
@@ -244,6 +244,9 @@ async function dashboard() {
           <span class="stat-note">${note}</span>
         </article>`).join('')}
       </div>
+      <section class="bg-white rounded-2xl shadow-sm border border-slate-200 mb-4"><div class="panel-heading"><h2>Application telemetry</h2><button class="text-action" data-action="openTelemetrySite" data-id="">Observability</button></div><div class="telemetry-site-grid">
+        ${sites.map(s=>`<article data-telemetry-status="${escHtml(s.telemetry?.status||'no-data')}"><strong>${escHtml(s.name)}</strong>${telemetryStatus(s)}</article>`).join('') || '<p>No registered sites.</p>'}
+      </div></section>
       <section class="bg-white rounded-2xl shadow-sm border border-slate-200">
         <div class="panel-heading">
           <h2>Recent deployments</h2>
@@ -264,6 +267,7 @@ async function dashboard() {
           </table>
         </div>
       </section>`;
+    refreshTelemetryStatuses();
   } catch (err) {
     view.textContent = err.message;
     view.className = 'form-error';
@@ -310,8 +314,9 @@ async function sites() {
           </thead>
           <tbody class="divide-y divide-slate-100">
             ${data.length ? data.map((s) => `
-              <tr class="hover:bg-slate-50">
+              <tr class="hover:bg-slate-50" data-telemetry-status="${escHtml(s.telemetry?.status||'no-data')}">
                 <td data-label="Name" class="px-6 py-3 font-semibold">${escHtml(s.name)}
+                  <div>${telemetryStatus(s)}</div>
                   ${s.iisImport ? `<div class="font-normal text-xs text-slate-500">${escHtml(s.iisImport.server)} · ${s.iisImport.readOnly ? 'View only' : 'Imported'}</div>` : ''}
                 </td>
                 <td data-label="Physical path" class="px-6 py-3 font-mono text-xs text-slate-600">${escHtml(s.physicalPath)}</td>
@@ -334,6 +339,7 @@ async function sites() {
           </tbody>
         </table>
       </div>`;
+    refreshTelemetryStatuses();
   } catch (err) {
     content.innerHTML = `<div class="text-red-500">${escHtml(err.message)}</div>`;
   }
@@ -1341,7 +1347,7 @@ function queueForm(id, path, method, payload) {
 
 // Keep action dispatch explicit so page and dialog templates can use a strict script policy.
 const actions = {
-  closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
+  openTelemetrySite, closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
   showDeploymentLogs, loadRefs, selectScript, openScriptModal, deleteScript, runScript, clearOutput,
   openUserModal, deleteUser, openVaultForm, disconnectGitHub,
   serverPage: () => navigate('serverPage'),

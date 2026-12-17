@@ -1,0 +1,23 @@
+name: Application telemetry tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  telemetry:
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: node --test test/telemetry.test.js
+      - run: npm run build:css
+      - run: git diff --exit-code public/css/app.css
