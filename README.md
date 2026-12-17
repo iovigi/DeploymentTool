@@ -243,6 +243,8 @@ A multi-tenant site (for example EZ-Waiter, where each restaurant has `name.ez-w
 3. `POST /api/sites/:id/hostnames/:hostname/activate` queues the worker job. It re-checks the TXT record through public resolvers (`HOSTNAME_DNS_RESOLVERS`, default `1.1.1.1,8.8.8.8`), waits until the name resolves publicly, refuses a hostname that another IIS site already binds, backs up the site's bindings, adds the HTTP binding, issues the certificate with win-acme (HTTP-01 self-hosting, store `WebHosting`, IIS installation on the site) and checks HTTPS through IIS with certificate validation. A failed issuance removes the HTTP binding it added. win-acme's scheduled task renews the certificate and rebinds it.
 4. Poll `GET /api/sites/:id/hostnames/:hostname`: `status` is `pending`, `provisioning`, `active`, `failed` (see `error`) or `removing`, with `certificate` and `health`. `POST …/check` refreshes health and certificate data. `DELETE …/:hostname` removes the bindings, the SNI mapping, the renewal, unused certificates for that name and the DNS record DeploymentTool created, then the registration.
 
+IIS restarts an in-process ASP.NET Core application whenever its site's bindings change. With `IIS_CCS_PATH` set, win-acme writes the certificate to the store before IIS is touched (`--store centralssl --installation none`), both bindings are added in one change (one restart per activation, one per removal), and renewals only replace the `.pfx` file (no restart). Enable CCS once with `Enable-WebCentralCertProvider` and a dedicated low-privilege local account that can only read the folder.
+
 Every binding change writes a JSON backup to `HOSTNAME_BACKUP_DIR` (default `C:\ProgramData\DeploymentTool\backups\hostnames\<site>\`). Roll a site back with `scripts\windows\restore-site-bindings.ps1 -Backup <file>` (`-WhatIf` first). It changes only that site. Pipeline deployments switch the physical path and keep all bindings. The worker needs win-acme at `WACS_PATH` (default `C:\MailServer\win-acme\wacs.exe`) with a registered ACME account, and runs as a local administrator.
 
 | Worker setting | Default |
@@ -251,6 +253,7 @@ Every binding change writes a JSON backup to `HOSTNAME_BACKUP_DIR` (default `C:\
 | `HOSTNAME_BACKUP_DIR` | `%ProgramData%\DeploymentTool\backups\hostnames` |
 | `HOSTNAME_DNS_RESOLVERS` | `1.1.1.1,8.8.8.8` |
 | `HOSTNAME_DNS_WAIT_MS` | `90000` |
+| `IIS_CCS_PATH` | empty. Set to an IIS Centralized Certificate Store folder (for example `C:\ProgramData\IIS-CCS`) to keep certificates there as `<hostname>.pfx`. |
 
 MCP: `list_site_hostnames`, `get_site_hostname_policy`, and for project admins `register_site_hostname`, `activate_site_hostname`, `check_site_hostname`, `remove_site_hostname`.
 

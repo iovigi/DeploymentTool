@@ -3,9 +3,13 @@ param([switch]$ShowDiagnostic)
 # hostname's own Let's Encrypt certificate (win-acme, HTTP-01 self-hosting, renewed by its scheduled task).
 # Never touches bindings of other hostnames or other sites, never adds a catch-all binding, never restarts IIS.
 #
-#   provision    { siteName, hostname, friendlyName, wacs, backupDir }  -> { thumbprint, notAfter, renewalId, issued }
-#   deprovision  { siteName, hostname, friendlyName, wacs, backupDir }  -> { removedBindings, renewalCancelled, removedCertificates }
-#   inspect      { siteName, hostname }                                 -> { http, https, thumbprint, notAfter, covers }
+#   provision    { siteName, hostname, friendlyName, wacs, backupDir, ccsPath }  -> { thumbprint, notAfter, renewalId, issued }
+#   deprovision  { siteName, hostname, friendlyName, wacs, backupDir, ccsPath }  -> { removedBindings, renewalCancelled, removedCertificates }
+#   inspect      { siteName, hostname, ccsPath }                                 -> { http, https, thumbprint, notAfter, covers }
+#
+# With ccsPath (IIS Centralized Certificate Store), win-acme writes <hostname>.pfx there and the HTTPS binding uses
+# SslFlags Sni|CentralCertStore: the certificate is issued before IIS is touched, both bindings are added in one change
+# (one application restart), and renewals replace the file without changing IIS configuration (no restart).
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ProgressPreference = 'SilentlyContinue'
@@ -26,7 +30,15 @@ function Assert-NoOtherSite($manager, $website, [string]$hostname) {
     }
 }
 
+function Get-CcsCertificate([string]$ccsPath, [string]$hostname) {
+    $file = Join-Path $ccsPath "$hostname.pfx"
+    if (![IO.File]::Exists($file)) { return $null }
+    try { New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($file, [string]$null, 'EphemeralKeySet') }
+    catch { $null }
+}
+
 function Get-BindingCertificate($binding) {
+    if (([int]$binding.SslFlags -band 2) -and $script:ccsPath) { return Get-CcsCertificate $script:ccsPath (Get-BindingHost $binding) }
     if (!$binding.CertificateHash) { return $null }
     $store = if ($binding.CertificateStoreName) { $binding.CertificateStoreName } else { 'My' }
     $thumb = -join ($binding.CertificateHash | ForEach-Object { $_.ToString('X2') })
@@ -91,6 +103,8 @@ try {
     $manager = [Microsoft.Web.Administration.ServerManager]::new()
     $website = $manager.Sites[[string]$request.siteName]
     if (!$website) { Fail 'IIS site not found' }
+    $script:ccsPath = [string]$request.ccsPath
+    if ($script:ccsPath -and ![IO.Directory]::Exists($script:ccsPath)) { Fail 'The Centralized Certificate Store folder does not exist' }
 
     switch ($request.action) {
         'inspect' {
@@ -106,6 +120,35 @@ try {
         'provision' {
             Assert-NoOtherSite $manager $website $hostname
             $backup = Save-Backup $website $request.backupDir 'provision' $hostname
+            if ($script:ccsPath) {
+                $cert = Get-CcsCertificate $script:ccsPath $hostname
+                $issued = $false
+                if (!(Test-Covers $cert $hostname) -or $cert.NotAfter -lt (Get-Date).AddDays(20)) {
+                    $result = Invoke-Wacs $request.wacs @('--source', 'manual', '--host', $hostname, '--validation', 'selfhosting',
+                        '--store', 'centralssl', '--centralsslstore', $script:ccsPath, '--installation', 'none',
+                        '--friendlyname', [string]$request.friendlyName, '--accepttos', '--closeonfinish')
+                    $cert = Get-CcsCertificate $script:ccsPath $hostname
+                    if (!(Test-Covers $cert $hostname)) {
+                        Fail ("Certificate issuance failed (win-acme exit {0}): {1}" -f $result.code, (Get-LastError $result.output))
+                    }
+                    $issued = $true
+                }
+                $changed = $false
+                if ((Get-HostBindings $website $hostname 'http').Count -eq 0) { $null = $website.Bindings.Add("*:80:$hostname", 'http'); $changed = $true }
+                $https = Get-HostBindings $website $hostname 'https' | Select-Object -First 1
+                if ($https -and !([int]$https.SslFlags -band 2)) { $null = $website.Bindings.Remove($https); $https = $null }
+                if (!$https) {
+                    $binding = $website.Bindings.CreateElement('binding')
+                    $binding['protocol'] = 'https'; $binding['bindingInformation'] = "*:443:$hostname"; $binding['sslFlags'] = 3
+                    $null = $website.Bindings.Add($binding); $changed = $true
+                }
+                if ($changed) { $manager.CommitChanges() }
+                ConvertTo-Json -Compress @{
+                    thumbprint = $cert.Thumbprint; notAfter = $cert.NotAfter.ToUniversalTime().ToString('o')
+                    renewalId = Find-Renewal $request.friendlyName; issued = $issued; addedHttp = $changed; backup = $backup; store = 'ccs'
+                }
+                return
+            }
             $addedHttp = $false
             if ((Get-HostBindings $website $hostname 'http').Count -eq 0) {
                 $null = $website.Bindings.Add("*:80:$hostname", 'http')
@@ -162,6 +205,10 @@ try {
                 if ($binding.CertificateHash) { $used[(-join ($binding.CertificateHash | ForEach-Object { $_.ToString('X2') }))] = $true }
             } }
             $removedCerts = 0
+            if ($script:ccsPath) {
+                $pfx = Join-Path $script:ccsPath "$hostname.pfx"
+                if ([IO.File]::Exists($pfx)) { Remove-Item -LiteralPath $pfx; $removedCerts++ }
+            }
             foreach ($store in 'WebHosting', 'My') {
                 foreach ($cert in Get-ChildItem -LiteralPath "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue) {
                     $ours = $thumbprints -contains $cert.Thumbprint -or $cert.FriendlyName -like ("{0} @ *" -f $request.friendlyName)

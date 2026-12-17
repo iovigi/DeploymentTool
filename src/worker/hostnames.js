@@ -15,6 +15,9 @@ const BACKUPS = () => process.env.HOSTNAME_BACKUP_DIR || path.join(process.env.P
 // Public resolvers: never the local hosts file or a split-horizon view of the server.
 const RESOLVERS = () => (process.env.HOSTNAME_DNS_RESOLVERS || '1.1.1.1,8.8.8.8').split(',').map(item => item.trim()).filter(Boolean);
 const friendlyName = hostname => 'dt-hostname:' + hostname;
+// IIS Centralized Certificate Store folder. When set, certificates live there as <hostname>.pfx: one IIS change per
+// activation and none on renewal. Empty keeps certificates in the WebHosting store with win-acme's IIS installation.
+const CCS = () => process.env.IIS_CCS_PATH || '';
 
 function resolver() {
   const value = new dns.promises.Resolver({ timeout: 4000, tries: 2 });
@@ -119,7 +122,7 @@ async function activate(payload) {
     await assertResolves(record.hostname);
     const result = await invoke('hostnames.ps1', {
       action: 'provision', siteName: site.name, hostname: record.hostname, friendlyName: friendlyName(record.hostname),
-      wacs: WACS(), backupDir: BACKUPS(),
+      wacs: WACS(), backupDir: BACKUPS(), ccsPath: CCS(),
     }, { timeout: 300000 });
     const health = await probe(record.hostname);
     if (!health.tls) throw new Error(`HTTPS check failed after provisioning (${health.error})`);
@@ -138,7 +141,7 @@ async function remove(payload) {
   try {
     const result = await invoke('hostnames.ps1', {
       action: 'deprovision', siteName: site.name, hostname: record.hostname, friendlyName: friendlyName(record.hostname),
-      wacs: WACS(), backupDir: BACKUPS(),
+      wacs: WACS(), backupDir: BACKUPS(), ccsPath: CCS(),
     }, { timeout: 180000 });
     const dnsRemoved = await removeSubdomainDns(record);
     await record.deleteOne();
@@ -148,7 +151,7 @@ async function remove(payload) {
 
 async function check(payload) {
   const { site, record } = await load(payload);
-  const state = await invoke('hostnames.ps1', { action: 'inspect', siteName: site.name, hostname: record.hostname });
+  const state = await invoke('hostnames.ps1', { action: 'inspect', siteName: site.name, hostname: record.hostname, ccsPath: CCS() });
   const health = await probe(record.hostname);
   record.health = health;
   if (state.thumbprint) record.certificate = { ...(record.certificate?.toObject?.() || {}), thumbprint: state.thumbprint, notAfter: new Date(state.notAfter) };
