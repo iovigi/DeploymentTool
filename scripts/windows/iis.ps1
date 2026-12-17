@@ -208,6 +208,9 @@ function Assert-ImportedConfiguration($website, $request) {
     $application = $website.Applications['/']
     $reason = Get-ImportRestriction $website $application ($application.VirtualDirectories['/'])
     if ($reason) { Fail $reason }
+    # Binding shape matters only to actions that rewrite bindings. Environment, recycle and checks leave them alone,
+    # so sites with win-acme certificates (WebHosting store, Centralized Certificate Store) still get those.
+    if ($request.action -notin 'provision', 'update', 'addBinding') { return }
     $bindings = @(Read-NativeBindings $website)
     if ($bindings.Count -lt 1 -or $bindings.Count -gt 10) { Fail 'The imported IIS bindings changed outside DeploymentTool' }
     foreach ($binding in $bindings) {
