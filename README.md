@@ -234,6 +234,26 @@ Example trigger payload for `PUT /api/sites/:id/github`:
 3. Use **IIS / SMTP setup → IIS website** to preview an A or AAAA record with the server's public address. Save the draft to Cloudflare and choose **Add IIS binding** to queue the hostname on an existing managed site. The two actions have separate results. Adding a hostname preserves existing IIS bindings. For HTTPS, provide the thumbprint of a matching certificate in `LocalMachine\My`. For a proxied HTTPS site, use Cloudflare **Full (strict)**.
 4. Behind NAT, direct TCP 80 and 443 to the Windows IIS machine. The public DNS address can differ from the interface address used by IIS. The worker adds an IIS hostname binding on all available local addresses, with SNI for HTTPS.
 
+## Tenant hostnames (custom domains and platform subdomains)
+
+A multi-tenant site (for example EZ-Waiter, where each restaurant has `name.ez-waiter.eu` or its own `restaurant.bg`) can route verified tenant hostnames to its existing IIS site. Every hostname gets an exact HTTP binding and an SNI HTTPS binding with its own Let's Encrypt certificate. No catch-all or wildcard binding is ever added, other sites are never touched, and IIS is not restarted. The application receives the original `Host` header and decides which tenant it belongs to.
+
+1. A super admin enables it per site with `PUT /api/sites/:id/hostname-policy` (or MCP `set_site_hostname_policy`): `enabled`, `platformDomain`, optional `cloudflareZoneId` (the platform's zone; DeploymentTool then creates and deletes a proxied CNAME for each platform subdomain), `originAddress` (public IPv4 for custom domain A records), `verificationPrefix` (default `_dt-verify`), `reservedLabels`, `allowCustomDomains` and `maxHostnames`.
+2. A project admin of the site (a person or the application's own DeploymentTool account) registers a hostname: `POST /api/sites/:id/hostnames {"hostname":"restaurant.bg"}`. Registration is idempotent and returns the records to publish. A custom domain needs the TXT record `<verificationPrefix>.<hostname>` = `dt-verify=<token>` and an A record to `originAddress` (DNS-only, or proxied in the owner's own Cloudflare zone with SSL mode Full (strict)). A platform subdomain needs no proof: one label under `platformDomain`, never a reserved label (`www`, `api`, `admin`, `connect`, `mail`… plus the site's list).
+3. `POST /api/sites/:id/hostnames/:hostname/activate` queues the worker job. It re-checks the TXT record through public resolvers (`HOSTNAME_DNS_RESOLVERS`, default `1.1.1.1,8.8.8.8`), waits until the name resolves publicly, refuses a hostname that another IIS site already binds, backs up the site's bindings, adds the HTTP binding, issues the certificate with win-acme (HTTP-01 self-hosting, store `WebHosting`, IIS installation on the site) and checks HTTPS through IIS with certificate validation. A failed issuance removes the HTTP binding it added. win-acme's scheduled task renews the certificate and rebinds it.
+4. Poll `GET /api/sites/:id/hostnames/:hostname`: `status` is `pending`, `provisioning`, `active`, `failed` (see `error`) or `removing`, with `certificate` and `health`. `POST …/check` refreshes health and certificate data. `DELETE …/:hostname` removes the bindings, the SNI mapping, the renewal, unused certificates for that name and the DNS record DeploymentTool created, then the registration.
+
+Every binding change writes a JSON backup to `HOSTNAME_BACKUP_DIR` (default `C:\ProgramData\DeploymentTool\backups\hostnames\<site>\`). Roll a site back with `scripts\windows\restore-site-bindings.ps1 -Backup <file>` (`-WhatIf` first). It changes only that site. Pipeline deployments switch the physical path and keep all bindings. The worker needs win-acme at `WACS_PATH` (default `C:\MailServer\win-acme\wacs.exe`) with a registered ACME account, and runs as a local administrator.
+
+| Worker setting | Default |
+| --- | --- |
+| `WACS_PATH` | `C:\MailServer\win-acme\wacs.exe` |
+| `HOSTNAME_BACKUP_DIR` | `%ProgramData%\DeploymentTool\backups\hostnames` |
+| `HOSTNAME_DNS_RESOLVERS` | `1.1.1.1,8.8.8.8` |
+| `HOSTNAME_DNS_WAIT_MS` | `90000` |
+
+MCP: `list_site_hostnames`, `get_site_hostname_policy`, and for project admins `register_site_hostname`, `activate_site_hostname`, `check_site_hostname`, `remove_site_hostname`.
+
 ## hMailServer and SMTP
 
 - Set `HMAILSERVER_ADMIN_PASSWORD` on the local worker and select the installed COM bitness. Restart the worker, then open **Mail** to see domains and the configured SMTP listener addresses, ports and TLS modes.
@@ -309,6 +329,10 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | POST | `/api/network/hosts/read`, `/api/network/hosts/save` | Super admin. Queue a hosts read or save `{ "revision": "...", "entries": [...] }`. |
 | GET / POST | `/api/users` | Super admin. List or create users. |
 | PUT / DELETE | `/api/users/:id` | Super admin. Update or delete a user. |
+| GET / PUT | `/api/sites/:id/hostname-policy` | Read (project scope) / set (super admin) tenant hostname policy. |
+| GET / POST | `/api/sites/:id/hostnames` | List / register a tenant hostname (project admin). Returns verification and routing records. |
+| GET / DELETE | `/api/sites/:id/hostnames/:hostname` | Status, certificate and health / queue removal. |
+| POST | `/api/sites/:id/hostnames/:hostname/activate`, `/check` | Queue activation or a health check. |
 | POST | `/api/auth/login` | Exchange credentials for a Bearer token for REST and MCP. |
 | POST / DELETE | `/api/auth/session` | Create or revoke the dashboard cookie session. Requires the browser origin and `X-DeploymentTool-Request: 1`. |
 | GET / PUT | `/api/auth/me`, `/api/auth/change-password` | Read current user / change own password and revoke existing sessions and tokens. |

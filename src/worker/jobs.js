@@ -8,6 +8,7 @@ const network = require('./network');
 const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
+const hostnames = require('./hostnames');
 const { invoke, checkHttp, checkSiteHttp } = require('./windows');
 const { runPipeline, pipelineRefs } = require('./pipeline');
 const { pipelineForSite } = require('../services/pipeline.schema');
@@ -192,6 +193,9 @@ const operations = {
   'iis.restart': restartIis,
   'script.run': ({ hash }) => runApproved(hash),
   'vault.set': setVault,
+  'hostname.activate': hostnames.activate,
+  'hostname.remove': hostnames.remove,
+  'hostname.check': hostnames.check,
   'pipeline.refs': pipelineRefs,
 };
 

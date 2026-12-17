@@ -5,6 +5,7 @@ const ctrl = require('../controllers/sites.controller');
 
 const github = require('../services/github.service');
 const pipelines = require('../services/pipeline.service');
+const hostnames = require('../services/hostname.service');
 
 router.use(authenticate);
 router.get('/', ctrl.list);
@@ -16,6 +17,18 @@ router.get('/:id/pipeline/refs', async (req, res) =>
 router.get('/:id/github', async (req, res) => res.json(await github.activity(req.params.id, req.user)));
 router.put('/:id/github', async (req, res) =>
   res.json(await github.configure({ ...req.body, id: req.params.id }, req.user)));
+// Tenant hostnames (custom restaurant domains and platform subdomains). Writes need project admin rights.
+router.get('/:id/hostname-policy', async (req, res) => res.json(await hostnames.getPolicy(req.params.id, req.user)));
+router.put('/:id/hostname-policy', requireSuperAdmin, async (req, res) => res.json(await hostnames.setPolicy(req.params.id, req.body, req.user)));
+router.get('/:id/hostnames', async (req, res) => res.json(await hostnames.list(req.params.id, req.user)));
+router.post('/:id/hostnames', async (req, res) => res.status(201).json(await hostnames.register(req.params.id, req.body, req.user)));
+router.get('/:id/hostnames/:hostname', async (req, res) => res.json(await hostnames.get(req.params.id, req.params.hostname, req.user)));
+router.post('/:id/hostnames/:hostname/activate', async (req, res) =>
+  res.status(202).json(await hostnames.activate(req.params.id, req.params.hostname, req.user)));
+router.post('/:id/hostnames/:hostname/check', async (req, res) =>
+  res.status(202).json(await hostnames.check(req.params.id, req.params.hostname, req.user)));
+router.delete('/:id/hostnames/:hostname', async (req, res) =>
+  res.status(202).json(await hostnames.remove(req.params.id, req.params.hostname, req.user)));
 router.post('/', requireSuperAdmin, ctrl.create);
 router.post('/import/preview', requireSuperAdmin, async (req, res) =>
   res.status(202).json(await enqueue('iis.inventory', req.body, req.user)));

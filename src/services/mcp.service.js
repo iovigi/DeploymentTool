@@ -11,6 +11,7 @@ const cloudflare = require('./cloudflare.service');
 const network = require('./network.validation');
 const github = require('./github.service');
 const pipelines = require('./pipeline.service');
+const hostnames = require('./hostname.service');
 const { isSuperAdmin, canConfigureProject, canDeploy } = require('./access.service');
 const { enqueueDeployment, findDeployment } = require('../controllers/deployments.controller');
 
@@ -76,10 +77,23 @@ function createMcpServer(user, Server = McpServer) {
 
   tool('get_github_actions', 'Read a site’s GitHub Actions triggers, workflow runs and linked deployment status',
     service.siteId, ({ id }) => github.activity(id, user), true);
+  const siteHostname = service.siteId.extend({ hostname: z.string().max(253) });
+  tool('list_site_hostnames', 'List a site’s tenant hostnames (restaurant domains and platform subdomains) with status, certificate, health and the DNS records to publish',
+    service.siteId, ({ id }) => hostnames.list(id, user), true);
+  tool('get_site_hostname_policy', 'Read whether tenant hostnames are enabled for a site, its platform domain and verification prefix',
+    service.siteId, ({ id }) => hostnames.getPolicy(id, user), true);
 
   if (canConfigureProject(user)) {
     tool('set_github_triggers', 'Replace a site’s GitHub Actions triggers. An empty list disables all triggers.',
       github.triggerConfig, args => github.configure(args, user));
+    tool('register_site_hostname', 'Register a tenant hostname for a site. Returns the TXT ownership record (custom domains) and routing records to publish. Idempotent.',
+      siteHostname, ({ id, hostname }) => hostnames.register(id, { hostname }, user));
+    tool('activate_site_hostname', 'Queue activation: verify ownership, check DNS, add the exact IIS bindings, issue the Let’s Encrypt certificate and check HTTPS. Poll list_site_hostnames.',
+      siteHostname, ({ id, hostname }) => hostnames.activate(id, hostname, user));
+    tool('check_site_hostname', 'Queue an HTTPS, binding and certificate check for an active tenant hostname',
+      siteHostname, ({ id, hostname }) => hostnames.check(id, hostname, user));
+    tool('remove_site_hostname', 'Queue removal of a tenant hostname: its IIS bindings, certificate, renewal and any DNS record DeploymentTool created',
+      siteHostname, ({ id, hostname }) => hostnames.remove(id, hostname, user));
   }
   if (isSuperAdmin(user)) {
     function queue(name, description, kind, schema, readOnly = false) {
@@ -124,6 +138,8 @@ function createMcpServer(user, Server = McpServer) {
     queue('set_vault_entry', 'Create a Vault entry or change its value. The value is sealed before the job is queued and is never returned. ' +
       'A change is reapplied to every site environment variable bound to the entry, and those application pools recycle.',
       'vault.set', service.secretInput);
+    tool('set_site_hostname_policy', 'Enable or change tenant hostnames for a managed site (platform domain, Cloudflare zone, origin IPv4, verification prefix, reserved labels, limit)',
+      service.siteId.extend({ policy: hostnames.policyInput }), ({ id, policy }) => hostnames.setPolicy(id, policy, user));
     tool('list_vault', 'List Vault entry names and service types', z.object({}), service.listVault, true);
     tool('get_site_secrets', 'List a site’s environment variables and the Vault entries bound to them (names only, never values)',
       service.siteId, ({ id }) => service.siteSecrets(id), true);

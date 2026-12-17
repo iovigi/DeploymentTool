@@ -31,6 +31,19 @@ const iisImportSchema = new mongoose.Schema({
   }],
 }, { _id: false });
 
+// Tenant hostnames (see SiteHostname). platformDomain subdomains need no ownership proof; any other
+// hostname needs the TXT record before it is bound. Disabled unless a super admin enables it.
+const hostnamePolicySchema = new mongoose.Schema({
+  enabled: { type: Boolean, default: false },
+  platformDomain: { type: String, default: '' },
+  cloudflareZoneId: { type: String, default: '' },
+  originAddress: { type: String, default: '' },
+  verificationPrefix: { type: String, default: '_dt-verify' },
+  reservedLabels: { type: [String], default: [] },
+  allowCustomDomains: { type: Boolean, default: true },
+  maxHostnames: { type: Number, default: 200 },
+}, { _id: false });
+
 const siteSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, unique: true, trim: true },
@@ -42,6 +55,7 @@ const siteSchema = new mongoose.Schema(
     provisioning: { type: Boolean, default: false },
     runtime: { type: String, enum: ['unmanaged', 'net-v4', 'net-v2'], default: 'unmanaged' },
     secretBindings: { type: Map, of: String, default: {} },
+    hostnamePolicy: { type: hostnamePolicySchema, default: undefined },
     gitRepo: { type: String, default: '' },
     githubRepository: String,
     githubTriggers: [githubTriggerSchema],
