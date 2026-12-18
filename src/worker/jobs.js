@@ -149,9 +149,19 @@ async function runApproved(hash) {
   if (!process.env.SCRIPT_APPROVAL_DIR || !process.env.SCRIPT_RUN_AS) {
     throw new Error('Script execution is disabled on the local worker');
   }
-  return invoke('run-approved.ps1', {
-    hash, directory: process.env.SCRIPT_APPROVAL_DIR, runAs: process.env.SCRIPT_RUN_AS,
-  }, { timeout: 75000 });
+  try {
+    return await invoke('run-approved.ps1', {
+      hash, directory: process.env.SCRIPT_APPROVAL_DIR, runAs: process.env.SCRIPT_RUN_AS,
+    }, { timeout: 75000 });
+  } catch (error) {
+    // Arbitrary scripts keep per-hash approval by design; point MCP clients at the policy-scoped tools instead.
+    if (/has not been approved locally/.test(error.message)) {
+      error.message += '. Arbitrary scripts need local approval of this exact SHA-256 (' + hash + '). For routine IIS, PHP, FastCGI, ' +
+        'site file, service and diagnostic work use the policy-scoped tools (get_server_policy, get_iis_site_config, set_app_pool_config, ' +
+        'get_php_config, write_site_file, control_site, ...), which need no per-script approval.';
+    }
+    throw error;
+  }
 }
 
 async function restartIis() {
