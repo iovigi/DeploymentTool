@@ -290,6 +290,36 @@ Super admins can submit PowerShell text through **Scripts**, `POST /api/scripts/
 
 Create the account as a local standard user with **Log on as a batch job** and access only to files or services needed by the script. Grant it read access to the approval directory. The approval helper asks for the account password locally to register the S4U task. The worker needs no account password and Task Scheduler does not retain it for S4U. Keep that directory and scheduled task definitions writable by local administrators only. Have the service owner review referenced programs, files and arguments as well as the PowerShell itself. The worker runs the verified task at limited privilege via Task Scheduler with a 45-second limit and no caller-provided arguments. A submission without a matching approved file and task fails. Use the returned job result for Task Scheduler status. For script-specific diagnostics, the approved script can write to a local log with a scoped ACL. Legacy batch scripts remain available as saved text. Convert them to approved PowerShell tasks for execution.
 
+## Server management policy
+
+Routine server work uses fixed, parameterized actions instead of per-script approval. A local administrator approves one policy file that decides which actions, sites, files and services the worker may touch. MCP clients cannot read the file directly or change it. Arbitrary PowerShell still goes through **Approved PowerShell** above.
+
+```powershell
+# Review the policy, then approve it from an elevated session:
+.\scripts\windows\approve-server-policy.ps1 -PolicyPath .\scripts\windows\server-policy.example.json
+```
+
+The helper copies the file to `C:\ProgramData\DeploymentTool\policy\server-admin.json` (override with `SERVER_POLICY_FILE` in `worker.env`) and records its SHA-256 in `server-admin.json.approved`. It also restricts the folder and both files to SYSTEM and Administrators. Before every action the worker checks the ACLs, refuses links, and compares the hash. A policy edited after approval, or made writable by anyone else, is refused until it is approved again. Policy changes take effect without a worker restart.
+
+| Grant | MCP tools | What it allows |
+| --- | --- | --- |
+| `iis.read` | `get_iis_site_config`, `get_app_pool_config` | Effective site configuration (bindings, default documents, compression, client and output cache, upload limit, handlers), pool settings and environment variable names. |
+| `iis.write` | `set_iis_site_config`, `set_app_pool_config` | Allowlisted site settings (written to `applicationHost.config` for the site) and pool settings. The pool identity cannot be changed, and shared pools are refused. |
+| `iis.control` | `control_site` | Start, stop or restart a site, or start, stop, restart or recycle its pool. Stop and restart need `confirm=true`. |
+| `php.read` | `get_php_config` | PHP handler, version, startup problems, `php.ini` directives and extensions, the site's `.user.ini`, FastCGI settings. |
+| `php.write` | `set_php_site_config` | Allowlisted per-directory directives in the site's `.user.ini`. |
+| `php.global.write` | `set_php_global_config` | Allowlisted `php.ini` directives (including OPcache and the realpath cache) and installed extensions. Needs `confirm=true`. `php.ini` is backed up, and restored automatically if PHP reports new startup problems. |
+| `fastcgi.write` | `set_fastcgi_config` | Limits and timeouts of the policy's `php-cgi.exe` FastCGI application. Needs `confirm=true`. |
+| `file.read` | `list_site_files`, `read_site_file` | Files inside a registered site's physical path. `.env*`, keys, certificates and `.git` are never returned. |
+| `file.write` | `write_site_file` | Create or replace files inside the site's path, up to `maxWriteBytes`. Writes are atomic, take optional SHA-256 concurrency checks, back up the previous version and validate `web.config` XML. Executables, scripts (`.exe`, `.dll`, `.ps1`, `.bat`, `.cmd`, `.vbs` and similar) and `.git` are always refused. |
+| `service.read` | `list_services` | Status of the services named in `services.read` and `services.control`. |
+| `service.control` | `control_service` | Start, stop or restart services in `services.control`. Stop and restart need `confirm=true`. IIS (`W3SVC`, `WAS`), MongoDB, the worker itself and core Windows services are never controllable. Use `restart_iis` for IIS. |
+| `diag.read` | `read_iis_log`, `list_worker_processes`, `read_server_events` | Site request logs, worker processes with PHP children, recent IIS, PHP, .NET and service events. |
+
+`get_server_policy` shows the approved policy, its hash and the protections that always apply. The tools wait up to 25 seconds; a longer task returns an ID for `get_server_task`. Project administrators may use the site-scoped read tools on their own sites. Every change and every server-wide read requires a super administrator.
+
+Protections that apply whatever the policy says: protected sites and pools (`IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS`) and inventory-only imports are read-only. Paths cannot leave the site directory, pass through links or use streams. The IIS site must still match its registered pool and path. No action deletes sites, pools or files. Every request, including refusals, is appended to `C:\ProgramData\DeploymentTool\Logs\server-admin-audit.jsonl` (`SERVER_ADMIN_AUDIT_FILE`) with the user, MCP connection, action, target, policy hash and the before and after values. File content is logged as its size and hash. A change is logged before it runs, and nothing changes if the log cannot be written. Backups go to `C:\ProgramData\DeploymentTool\backups\server-admin`.
+
 ## Server monitoring
 
 **Server** shows sample freshness, IIS site and service state, management HTTP health, available disk and RAM, CPU utilization, and top processes by CPU, RAM and data I/O. Super administrators can also see recent critical, error and warning events from the Windows System and Application logs. The worker samples every 30 seconds. **Worker jobs** shows persisted results even after the dashboard or its application pool restarts. If the worker is interrupted mid-job, it marks the interrupted job failed on startup so you can inspect the actual IIS state before retrying.

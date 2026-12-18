@@ -9,6 +9,7 @@ const git = require('../services/git.service');
 const service = require('../services/management.service');
 const vault = require('../services/vault.service');
 const hostnames = require('./hostnames');
+const { runServerAdmin } = require('./server-admin');
 const { invoke, checkHttp, checkSiteHttp } = require('./windows');
 const { runPipeline, pipelineRefs } = require('./pipeline');
 const { pipelineForSite } = require('../services/pipeline.schema');
@@ -197,11 +198,12 @@ const operations = {
   'hostname.remove': hostnames.remove,
   'hostname.check': hostnames.check,
   'pipeline.refs': pipelineRefs,
+  'server.admin': runServerAdmin,
 };
 
 async function runOperation(operation) {
   if (!Object.hasOwn(operations, operation.kind)) throw new Error('Unknown job type');
-  return operations[operation.kind](service.schemas[operation.kind].parse(operation.payload));
+  return operations[operation.kind](service.schemas[operation.kind].parse(operation.payload), operation);
 }
 
 async function deploy(deployment, log, update = async () => {}) {

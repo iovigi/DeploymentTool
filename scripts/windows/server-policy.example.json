@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "description": "Routine server management for MCP super administrators. Approve with approve-server-policy.ps1 after review.",
+  "grants": [
+    "iis.read", "iis.write", "iis.control",
+    "php.read", "php.write", "php.global.write", "fastcgi.write",
+    "file.read", "file.write",
+    "service.read", "service.control",
+    "diag.read"
+  ],
+  "sites": { "include": ["*"], "exclude": [] },
+  "files": { "maxReadBytes": 262144, "maxWriteBytes": 1048576, "denyRead": [], "denyWrite": [] },
+  "services": {
+    "read": ["hMailServer", "MySQL80", "MongoDB", "MongoDBReplica", "W3SVC", "WAS", "DeploymentToolWorker"],
+    "control": ["hMailServer", "MySQL80"]
+  },
+  "php": { "iniFile": "C:\\PHP\\php.ini", "cgi": "C:\\PHP\\php-cgi.exe" }
+}
