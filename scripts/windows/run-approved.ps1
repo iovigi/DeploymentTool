@@ -47,7 +47,12 @@ try {
     }
 
     Trace-Stage 'Reading the previous Task Scheduler run'
-    $previousRun = (Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName).LastRunTime
+    # Read run state through the Task Scheduler COM API. Get-ScheduledTaskInfo can report a stale LastRunTime
+    # (seen up to a minute behind on Windows Server 2022), which hid completed runs until the deadline.
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $registered = $scheduler.GetFolder('\').GetTask($taskName)
+    $previousRun = $registered.LastRunTime
     if ($previousRun -ge (Get-Date).AddSeconds(-1)) { Start-Sleep -Seconds 1 }
     $started = Get-Date
     Trace-Stage 'Requesting an on-demand task run'
@@ -56,9 +61,10 @@ try {
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Milliseconds 500
-        $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $taskName
+        $info = $scheduler.GetFolder('\').GetTask($taskName)
+        $ready = 3 # TASK_STATE_READY
         if ($info.LastRunTime -gt $previousRun -and $info.LastRunTime -ge $started.AddSeconds(-1) -and
-            $info.LastTaskResult -ne 267009 -and (Get-ScheduledTask -TaskPath '\' -TaskName $taskName).State -eq 'Ready') {
+            $info.LastTaskResult -ne 267009 -and $info.State -eq $ready) {
             $code = $info.LastTaskResult
             Trace-Stage "Task Scheduler reported completion with result $code"
             if ($code -ne 0) { Fail "Approved task failed with Task Scheduler result $code" }
