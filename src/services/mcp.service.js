@@ -12,6 +12,7 @@ const network = require('./network.validation');
 const github = require('./github.service');
 const pipelines = require('./pipeline.service');
 const hostnames = require('./hostname.service');
+const serverAdmin = require('./server-admin.service');
 const { isSuperAdmin, canConfigureProject, canDeploy } = require('./access.service');
 const { enqueueDeployment, findDeployment } = require('../controllers/deployments.controller');
 
@@ -108,6 +109,63 @@ function createMcpServer(user, Server = McpServer) {
     tool('remove_site_hostname', 'Queue removal of a tenant hostname: its IIS bindings, certificate, renewal and any DNS record DeploymentTool created',
       siteHostname, ({ id, hostname }) => hostnames.remove(id, hostname, user));
   }
+  if (canConfigureProject(user)) {
+    // Policy-scoped server management (locally approved policy; see README "Server management policy").
+    // Each call waits up to 25 s for the worker; a longer job returns its ID for get_server_task.
+    const manage = (name, description, action, params, readOnly, { site = true, optionalSite = false } = {}) => {
+      const schema = optionalSite ? z.object({ siteId: z.string().optional(), ...params })
+        : site ? z.object({ siteId: z.string(), ...params }) : z.object(params);
+      tool(name, description, schema, ({ siteId, ...rest }) =>
+        serverAdmin.run({ action, ...(siteId && { siteId }), params: rest }, user), readOnly);
+    };
+    const settings = shape => ({ settings: shape });
+    manage('get_iis_site_config', 'Read a site’s IIS configuration: state, bindings, applications, default documents, compression, client and output cache, upload limit, handlers, rewrite rule names (effective, including web.config).',
+      'iis.site.get', {}, true);
+    manage('get_app_pool_config', 'Read a site’s application pool settings (runtime, pipeline, recycling, process model, CPU, rapid-fail) and environment variable names.',
+      'iis.pool.get', {}, true);
+    manage('get_php_config', 'Read PHP for a site: handler, version, startup problems, php.ini directives and extensions, the site’s .user.ini and the FastCGI settings.',
+      'php.get', {}, true);
+    manage('list_site_files', 'List files and folders inside a site’s registered directory (relative path, depth 1-3, up to 500 entries).',
+      'file.list', { path: z.string().max(400).optional(), depth: z.number().int().min(1).max(3).optional() }, true);
+    manage('read_site_file', 'Read a file inside a site’s directory. Returns UTF-8 text (or base64), size and SHA-256; pass the SHA-256 to write_site_file to avoid overwriting newer changes.',
+      'file.read', { path: z.string().max(400), offset: z.number().int().min(0).optional(), length: z.number().int().min(1).max(1048576).optional() }, true);
+    manage('read_iis_log', 'Read the latest lines of a site’s IIS request log.',
+      'diag.iislog', { lines: z.number().int().min(1).max(500).optional() }, true);
+    manage('list_worker_processes', 'List IIS worker processes with CPU, memory and PHP FastCGI child processes; pass siteId to limit to one site.',
+      'diag.processes', {}, true, { optionalSite: true });
+    tool('get_server_task', 'Read a server management task queued by get_*/set_* server tools', service.siteId,
+      ({ id }) => serverAdmin.getResult(id, user), true);
+
+    if (isSuperAdmin(user)) {
+      manage('get_server_policy', 'Read the locally approved server management policy: grants, site scope, file limits, services, and the protections that always apply.',
+        'policy.get', {}, true, { site: false });
+      manage('read_server_events', 'Read recent IIS, PHP, .NET, service and application error/warning events from the Windows event logs.',
+        'diag.events', { minutes: z.number().int().min(1).max(10080).optional(), level: z.enum(['error', 'warning']).optional(),
+          max: z.number().int().min(1).max(200).optional() }, true, { site: false });
+      manage('list_services', 'List the Windows services the server policy exposes, with status and whether they may be controlled.',
+        'service.list', {}, true, { site: false });
+      manage('set_iis_site_config', 'Change a site’s IIS settings: defaultDocuments, urlCompression {doStatic, doDynamic}, clientCache {mode NoControl|DisableCache|UseMaxAge, maxAgeSeconds}, outputCaching {enabled, enableKernelCache, profiles[]}, maxAllowedContentLength, preloadEnabled. Returns before and effective after values.',
+        'iis.site.set', settings(serverAdmin.siteSettings), false);
+      manage('set_app_pool_config', 'Change a site’s application pool settings (runtime, pipeline mode, 32-bit, start mode, idle timeout, max processes, recycling time/schedule/memory, CPU limit, rapid-fail). Identity cannot be changed.',
+        'iis.pool.set', settings(serverAdmin.poolSettings), false);
+      manage('control_site', 'Start, stop or restart a site, or start, stop, restart or recycle its application pool. stop and restart need confirm=true.',
+        'iis.control', { target: z.enum(['site', 'pool']), operation: z.enum(['start', 'stop', 'restart', 'recycle']), confirm: z.literal(true).optional() }, false);
+      manage('set_php_site_config', 'Set PHP directives for one site in its .user.ini (memory_limit, upload_max_filesize, post_max_size, max_execution_time, error settings, sessions, date.timezone...). null removes a directive.',
+        'php.site.set', { directives: z.record(z.string(), z.string().nullable()) }, false);
+      manage('set_php_global_config', 'Change server-wide php.ini directives (including OPcache and realpath cache) or enable/disable installed extensions. Affects every PHP site; php.ini is backed up and restored automatically if PHP reports new startup errors. Requires confirm=true.',
+        'php.global.set', { directives: z.record(z.string(), z.string().nullable()).optional(),
+          extensions: z.object({ enable: z.array(z.string()).optional(), disable: z.array(z.string()).optional() }).optional(),
+          recyclePhpPools: z.boolean().optional(), confirm: z.literal(true) }, false, { site: false });
+      manage('set_fastcgi_config', 'Change the PHP FastCGI application settings (maxInstances, instanceMaxRequests, activityTimeout, requestTimeout, idleTimeout, queueLength, rapidFailsPerMinute, monitorIniChanges, phpFcgiMaxRequests). Requires confirm=true.',
+        'fastcgi.set', { settings: serverAdmin.fastCgiSettings,
+          confirm: z.literal(true) }, false, { site: false });
+      manage('write_site_file', 'Create or replace a file inside a site’s directory (UTF-8 text or base64, policy size limit). Pass expectedSha256 from read_site_file, or "absent" to create only. The previous version is backed up. Executables and scripts such as .exe, .dll, .ps1 and .bat, and .git, are refused.',
+        'file.write', { path: z.string().max(400), content: z.string().max(1500000), encoding: z.enum(['utf8', 'base64']).optional(),
+          expectedSha256: z.string().max(64).optional(), createDirectories: z.boolean().optional() }, false);
+      manage('control_service', 'Start, stop or restart a Windows service that the server policy allows. stop and restart need confirm=true.',
+        'service.control', { name: z.string().max(80), operation: z.enum(['start', 'stop', 'restart']), confirm: z.literal(true).optional() }, false, { site: false });
+    }
+  }
   if (isSuperAdmin(user)) {
     function queue(name, description, kind, schema, readOnly = false) {
       tool(name, description, schema, args => service.enqueue(kind, args, user), readOnly);
@@ -144,7 +202,8 @@ function createMcpServer(user, Server = McpServer) {
     queue('delete_site', 'Remove an imported registration, or queue removal of a tool-created IIS site and its pool. Keeps physical files.', 'site.delete', service.siteId);
     queue('restart_iis', 'Schedule a full IIS restart. This interrupts sites hosted in IIS. Requires confirm=true.',
       'iis.restart', service.restartInput);
-    queue('run_powershell', 'Queue exact script content for execution only if locally approved on Windows',
+    queue('run_powershell', 'Queue exact script content for execution only if its SHA-256 is locally approved on Windows. ' +
+      'Prefer the policy-scoped server tools (get_/set_ IIS, PHP, FastCGI, files, services), which need no per-script approval.',
       'script.run', service.scriptInput);
     queue('bind_vault_secret', 'Bind a Vault entry to a site environment variable. Pass null to detach.',
       'site.secret', service.secretBinding);

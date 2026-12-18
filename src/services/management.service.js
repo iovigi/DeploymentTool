@@ -11,6 +11,7 @@ const Pipeline = require('../models/Pipeline');
 const network = require('./network.validation');
 const { seal } = require('./vault.service');
 const hostnames = require('./hostname.service');
+const serverAdmin = require('./server-admin.service');
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i);
 const name = z.string().trim().regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,63}$/);
@@ -98,6 +99,7 @@ const schemas = {
   'iis.restart': restartInput,
   'script.run': z.object({ hash: taskHash }),
   'pipeline.refs': z.object({ id, branch: gitRef.optional() }),
+  'server.admin': serverAdmin.payload,
   'vault.set': secretInput.omit({ value: true }).extend({
     encrypted: z.string().max(60000),
   }),

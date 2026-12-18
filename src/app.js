@@ -23,6 +23,8 @@ app.post('/api/github/webhook', express.raw({ type: 'application/json', limit: '
   require('./services/github.service').receive);
 const telemetry = require('./telemetry/routes');
 app.use('/otlp', telemetry.receiver);
+// MCP file writes carry up to 1 MiB of content (base64 adds a third); other routes keep the small limit.
+app.use('/mcp', express.json({ limit: '2mb', inflate: false }));
 app.use(express.json({ limit: '128kb', inflate: false }));
 app.use((req, res, next) => {
   req.body = req.body || {};
