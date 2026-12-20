@@ -58,6 +58,7 @@ const siteSchema = new mongoose.Schema(
     hostnamePolicy: { type: hostnamePolicySchema, default: undefined },
     gitRepo: { type: String, default: '' },
     githubRepository: String,
+    githubPipeline: String,
     githubTriggers: [githubTriggerSchema],
     gitBranch: { type: String, default: 'main' },
     preDeployScript: { type: String, default: '' },

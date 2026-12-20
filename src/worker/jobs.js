@@ -222,11 +222,13 @@ async function deploy(deployment, log, update = async () => {}) {
   // A local pipeline file takes precedence: it is the administrator's enrollment for release deployments.
   const definition = await pipelineForSite(site.name);
   if (deployment.pipeline && !definition) throw new Error('The release pipeline for this site was removed or is invalid');
-  if (definition) return runPipeline(deployment, site, definition, log, update);
   const github = deployment.github?.key ? deployment.github : null;
-  if (github && !isStillEnabled(site, github)) {
+  if (github && (!isStillEnabled(site, github, definition) ||
+      (deployment.pipeline || null) !== (definition?.file || null) ||
+      (definition && (deployment.branch !== github.branch || deployment.commit !== deployment.gitRef)))) {
     throw new Error('The GitHub Actions trigger no longer allows this deployment');
   }
+  if (definition) return runPipeline(deployment, site, definition, log, update);
   await iis(site, 'verify');
   async function preDeploy() {
     if (!site.preDeployScript) return;

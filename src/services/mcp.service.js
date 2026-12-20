@@ -98,7 +98,7 @@ function createMcpServer(user, Server = McpServer) {
     service.siteId, ({ id }) => hostnames.getPolicy(id, user), true);
 
   if (canConfigureProject(user)) {
-    tool('set_github_triggers', 'Replace a site’s GitHub Actions triggers. An empty list disables all triggers.',
+    tool('set_github_triggers', 'Replace a site’s GitHub Actions triggers. Defaults to push on main, tracking only. Set autoDeploy true to deploy the tested tip after workflow success. Check get_github_actions for allowed branches. An empty list disables all triggers.',
       github.triggerConfig, args => github.configure(args, user));
     tool('register_site_hostname', 'Register a tenant hostname for a site. Returns the TXT ownership record (custom domains) and routing records to publish. Idempotent.',
       siteHostname, ({ id, hostname }) => hostnames.register(id, { hostname }, user));

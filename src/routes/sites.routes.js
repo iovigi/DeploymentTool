@@ -15,8 +15,10 @@ router.get('/:id/pipeline', async (req, res) => res.json(await pipelines.getPipe
 router.get('/:id/pipeline/refs', async (req, res) =>
   res.json(await pipelines.listRefs({ id: req.params.id, branch: req.query.branch || undefined }, req.user)));
 router.get('/:id/github', async (req, res) => res.json(await github.activity(req.params.id, req.user)));
-router.put('/:id/github', async (req, res) =>
-  res.json(await github.configure({ ...req.body, id: req.params.id }, req.user)));
+router.route('/:id/github').put(saveTriggers).post(saveTriggers);
+async function saveTriggers(req, res) {
+  res.json(await github.configure({ ...req.body, id: req.params.id }, req.user));
+}
 // Tenant hostnames (custom restaurant domains and platform subdomains). Writes need project admin rights.
 router.get('/:id/hostname-policy', async (req, res) => res.json(await hostnames.getPolicy(req.params.id, req.user)));
 router.put('/:id/hostname-policy', requireSuperAdmin, async (req, res) => res.json(await hostnames.setPolicy(req.params.id, req.body, req.user)));

@@ -245,6 +245,33 @@ test('REST and MCP share the durable queue and enforce roles', { skip: !process.
   assert.equal((await webhook('completed', { run_attempt: 3 })).data.watched, 0);
   assert.equal(isStillEnabled(await Site.findById(tracked.id), jobFromGitHub.github), false);
 
+  // Pipeline-only sites use the worker's repository and allowed branches.
+  const Pipeline = require('../src/models/Pipeline');
+  const summary = { file: 'ci.json', repository: tracked.gitRepo, branches: ['main'] };
+  await Site.updateOne({ _id: tracked.id }, { $set: { gitRepo: '', 'iisImport.readOnly': true } });
+  await Pipeline.create({ _id: 'github site', valid: true, file: summary.file, summary });
+  const save = rule => mcp(admin, 'tools/call', {
+    name: 'set_github_triggers', arguments: { id: tracked.id, triggers: [rule] },
+  });
+  const defaults = JSON.parse((await save({ workflowId: 456 })).data.result.content[0].text);
+  assert.deepEqual(defaults.triggers, [{ workflowId: 456, branch: 'main', event: 'push', enabled: true, autoDeploy: false }]);
+  assert.equal((await webhook('completed', { id: 104 })).data.queued, 0);
+  assert.equal((await request(configPath, { token: admin, method: 'POST', body: { triggers } })).status, 400);
+  const optedIn = await save({ workflowId: 456, autoDeploy: true });
+  assert.equal(JSON.parse(optedIn.data.result.content[0].text).pipeline, summary.file);
+  assert.equal((await webhook('completed', { id: 105, conclusion: 'failure' })).data.queued, 0);
+  assert.equal((await webhook('completed', { id: 106 })).data.queued, 1);
+  const release = await Deployment.findOne({ 'github.runId': 106 });
+  assert.deepEqual([release.pipeline, release.branch, release.commit], [summary.file, 'main', testedCommit]);
+  const current = await Site.findById(tracked.id);
+  assert.equal(isStillEnabled(current, release.github, summary), true);
+  assert.equal(isStillEnabled(current, release.github, { ...summary, repository: 'https://github.com/example/other' }), false);
+  assert.equal(isStillEnabled(current, release.github, { ...summary, branches: ['dev'] }), false);
+  assert.equal(isStillEnabled(current, release.github), false);
+  assert.equal((await request(configPath, { token: admin, method: 'POST', body: { triggers: [] } })).status, 200);
+  assert.equal(isStillEnabled(await Site.findById(tracked.id), release.github, summary), false);
+  await Pipeline.deleteOne({ _id: 'github site' });
+
   const Connection = require('../src/models/CloudflareConnection');
   const baseNetwork = '/api/network';
   assert.equal((await request(baseNetwork + '/cloudflare', { token: operator })).status, 403);

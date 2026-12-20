@@ -6,14 +6,18 @@ const Deployment = require('../models/Deployment');
 const GitHubRun = require('../models/GitHubRun');
 const { siteId, gitRef } = require('./management.service');
 
+const { pipelineFor } = require('./pipeline.service');
+const Pipeline = require('../models/Pipeline');
+const { branchMatches, siteKey } = require('./pipeline.schema');
+
 const githubId = z.number().int().positive();
 const events = z.enum(['push', 'workflow_dispatch']);
 const repositoryName = z.string().regex(/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/);
 const rank = { requested: 1, in_progress: 2, completed: 3 };
 const trigger = z.object({
   workflowId: githubId,
-  branch: gitRef,
-  event: events,
+  branch: gitRef.default('main'),
+  event: events.default('push'),
   enabled: z.boolean().default(true),
   autoDeploy: z.boolean().default(false),
 });
@@ -50,14 +54,20 @@ function getRepository(remote) {
   } catch { return null; }
 }
 
-function matchingTriggers(site, run) {
-  if (getRepository(site.gitRepo) !== run.repository || site.githubRepository !== run.repository) return [];
+function repositoryFor(site, pipeline) {
+  return getRepository(pipeline ? pipeline.repository : site.gitRepo);
+}
+
+function matchingTriggers(site, run, pipeline) {
+  if ((site.githubPipeline || null) !== (pipeline?.file || null)) return [];
+  if (pipeline ? !branchMatches(pipeline.branches, run.branch) : site.iisImport?.readOnly) return [];
+  if (repositoryFor(site, pipeline) !== run.repository || site.githubRepository !== run.repository) return [];
   return site.githubTriggers.filter(rule =>
     rule.enabled && rule.workflowId === run.workflowId && rule.branch === run.branch && rule.event === run.event);
 }
 
-function isStillEnabled(site, run) {
-  return matchingTriggers(site, run).some(rule => rule.autoDeploy);
+function isStillEnabled(site, run, pipeline) {
+  return matchingTriggers(site, run, pipeline).some(rule => rule.autoDeploy);
 }
 
 function error(status, message) {
@@ -67,28 +77,36 @@ function error(status, message) {
 async function configure(input, user) {
   requireProjectAdmin(user);
   const { id, triggers } = triggerConfig.parse(input);
-  const site = await Site.findOne(projectFilter(user, id)).select('gitRepo provisioning iisImport.readOnly');
+  const site = await Site.findOne(projectFilter(user, id)).select('name gitRepo provisioning iisImport.readOnly');
   if (!site) throw error(404, 'Site not found');
-  if (site.iisImport?.readOnly) throw error(409, 'This imported site is registered for inventory only');
+  const pipeline = (await pipelineFor(site))?.summary;
+  if (triggers.length && !pipeline && site.iisImport?.readOnly) throw error(409, 'This imported site is registered for inventory only');
   if (site.provisioning) throw error(409, 'Complete site provisioning first');
-  const name = getRepository(site.gitRepo);
+  const name = repositoryFor(site, pipeline);
+  if (pipeline && triggers.some(rule => !branchMatches(pipeline.branches, rule.branch))) {
+    throw error(400, 'Each trigger branch must be allowed by the release pipeline');
+  }
   if (triggers.length && !name) throw error(400, 'Configure a github.com HTTPS Git repository for the site first');
-  const updated = await Site.updateOne({ _id: id, gitRepo: site.gitRepo, provisioning: { $ne: true } }, {
-    $set: { githubRepository: name, githubTriggers: triggers },
+  const updated = await Site.updateOne({ _id: id, name: site.name, gitRepo: site.gitRepo, provisioning: { $ne: true } }, {
+    $set: { githubRepository: name, githubPipeline: pipeline?.file || null, githubTriggers: triggers },
   });
   if (!updated.matchedCount) throw error(409, 'Site Git configuration changed. Reload and try again.');
-  return { repository: name, triggers };
+  return { repository: name, pipeline: pipeline?.file || null, triggers };
 }
 
 async function activity(id, user) {
   siteId.parse({ id });
-  const site = await Site.findOne(projectFilter(user, id)).select('gitRepo githubRepository githubTriggers');
+  const site = await Site.findOne(projectFilter(user, id)).select('name gitRepo githubRepository githubPipeline githubTriggers');
   if (!site) throw error(404, 'Site not found');
+  const pipeline = (await pipelineFor(site))?.summary;
   const runs = await GitHubRun.find({ site: id }).select('-site -statusRank').sort({ runUpdatedAt: -1, _id: -1 }).limit(50).lean();
   const deployments = await Deployment.find({ 'github.key': { $in: runs.map(run => run._id) } }).select('github.key status').lean();
   const byKey = new Map(deployments.map(item => [item.github.key, { id: item._id, status: item.status }]));
   return {
-    repository: getRepository(site.gitRepo),
+    repository: repositoryFor(site, pipeline),
+    pipeline: pipeline?.file || null,
+    allowedBranches: pipeline?.branches || null,
+    configuredPipeline: site.githubPipeline || null,
     configuredRepository: site.githubRepository || null,
     triggers: site.githubTriggers,
     webhookEnabled: Boolean(process.env.GITHUB_WEBHOOK_SECRET),
@@ -126,6 +144,7 @@ async function queueRun(key, site, run) {
       site: site._id,
       siteName: site.name,
       gitRef: run.commit,
+      ...(site.githubPipeline && { pipeline: site.githubPipeline, branch, commit: run.commit }),
       deployedByUsername: 'GitHub Actions',
       workerQueued: true,
       github: { key, repository, runId, attempt, event, branch, workflowId },
@@ -172,11 +191,15 @@ async function receive(req, res) {
     runUpdatedAt: new Date(data.updated_at),
   };
   const sites = await Site.find({ githubRepository: run.repository, provisioning: { $ne: true } })
-    .select('name gitRepo githubRepository githubTriggers');
+    .select('name gitRepo iisImport.readOnly githubRepository githubPipeline githubTriggers');
+  const records = await Pipeline.find({ valid: true, _id: { $in: sites.map(site => siteKey(site.name)) } })
+    .select('summary').lean();
+  const pipelines = new Map(records.map(record => [record._id, record.summary]));
   let watched = 0;
   let queued = 0;
   for (const site of sites) {
-    const rules = matchingTriggers(site, run);
+    const pipeline = pipelines.get(siteKey(site.name));
+    const rules = matchingTriggers(site, run, pipeline);
     if (!rules.length) continue;
     const key = `${site.id}:${source.id}:${data.id}:${data.run_attempt}`;
     await rememberRun(key, site._id, run);

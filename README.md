@@ -213,7 +213,9 @@ For REST, queue `POST /api/sites/import/preview` with `{ "server": "web01", "off
 
 ## GitHub Actions triggers
 
-1. Set the site's Git URL to `https://github.com/OWNER/REPO.git`. Configure private Git credentials for the worker as for manual deployments.
+**Automatic deployment is off by default.** Each rule watches one workflow. For several required checks, choose a workflow that runs all of them. Separate rules fire independently.
+
+1. For a release pipeline, wait for the worker to publish its definition. The dashboard uses its repository and allowed branches, including for IIS inventory imports enrolled in a pipeline. For classic checkouts, set the site's Git URL to `https://github.com/OWNER/REPO.git`. Configure private Git credentials for the worker as for manual deployments.
 2. Set a random `GITHUB_WEBHOOK_SECRET` in the dashboard environment and restart the dashboard. Use a different value from the JWT secret and Vault key.
 3. In the GitHub repository, open **Settings → Webhooks → Add webhook**. Use `https://<dashboard-host>/api/github/webhook` as the payload URL, select `application/json`, paste the same secret and enable the **Workflow runs** event. GitHub must be able to reach that HTTPS endpoint. Restrict external ingress to the webhook path if the dashboard is private.
 4. In the site’s **GitHub Actions** panel, add a trigger with the numeric workflow ID, the exact branch and either **Push** or **Manual workflow run**. Find the workflow ID with `gh api repos/OWNER/REPO/actions/workflows --jq '.workflows[] | [.id, .path] | @tsv'`. Choose a workflow that runs all required build and test jobs.
@@ -221,7 +223,19 @@ For REST, queue `POST /api/sites/import/preview` with `{ "server": "web01", "off
 
 GitHub delivers requested, in-progress and completed events. Only successful runs from the site's own repository on the configured branch and event can queue an automatic deployment. The worker checks the rule again and verifies the tested SHA is still the remote branch tip before checking it out. A stale run remains visible and its deployment records the reason it stopped. Redelivery of the same run attempt creates at most one deployment per site. A GitHub rerun is a new attempt. This follows the existing Git deployment flow. If the application needs build artifacts, publish from the checked-out commit using a site build step.
 
-Example trigger payload for `PUT /api/sites/:id/github`:
+For release pipelines, the worker checks the current rule, pipeline file name, repository, branch policy and fetched branch tip before building. It deploys the exact tested commit. If you add, remove or rename a pipeline, review and save the rules again. Update the worker before enabling triggers.
+
+### Configure through MCP
+
+A project admin with access to the site can call `get_github_actions` with `{"id":"SITE_ID"}` to check the repository, pipeline, allowed branches, webhook secret status, rules and recent runs. Use `set_github_triggers` to **replace the entire list**. Preserve any other rules you want to keep. This example opts in to deployment after a successful push workflow on `main`.
+
+```json
+{ "id": "SITE_ID", "triggers": [{ "workflowId": 12345678, "autoDeploy": true }] }
+```
+
+Omit `autoDeploy` or set it to `false` for monitoring only. Branch and event default to `main` and `push`. Set `enabled: false` to pause a rule, or send an empty list to remove all rules. Call `get_github_actions` again to see the run and its deployment ID.
+
+Equivalent REST body for `POST /api/sites/:id/github` (also accepts `PUT`):
 
 ```json
 { "triggers": [{ "workflowId": 12345678, "branch": "main", "event": "push", "enabled": true, "autoDeploy": true }] }
@@ -336,7 +350,7 @@ Use `Authorization: Bearer <token>` from `POST /api/auth/login`. `GET /healthz` 
 | GET | `/api/sites/:id/refs` | List Git branches and tags. |
 | GET | `/api/sites/:id/pipeline` | Release pipeline summary: repository, allowed branches, step names, health check. |
 | GET | `/api/sites/:id/pipeline/refs?branch=` | Allowed branches and the 30 latest commits of a branch, read by the worker. |
-| GET / PUT | `/api/sites/:id/github` | Read triggers and recent runs / replace triggers (project admin or super admin) within the assigned scope. |
+| GET / POST / PUT | `/api/sites/:id/github` | Read triggers and recent runs / replace triggers (project admin or super admin) within the assigned scope. |
 | POST | `/api/github/webhook` | Receive signed GitHub workflow run events. Uses GitHub HMAC instead of JWT. |
 | PUT | `/api/sites/:id/secrets` | Super admin. Set `{ "environment": "DATABASE_URL", "secret": "orders-db" }`. Use `"secret": null` to detach. |
 | GET / POST | `/api/deployments` | Deployment history (without logs) / queue `{ "siteId": "...", "gitRef": "main" }`, or for a release pipeline `{ "siteId": "...", "branch": "main", "commit": "<optional sha>" }`. |

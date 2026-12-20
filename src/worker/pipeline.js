@@ -166,12 +166,13 @@ async function fetchMirror(definition, redact) {
   return { dir, env, redact: scrub };
 }
 
-async function resolveCommit(repoInfo, branch, commit) {
+async function resolveCommit(repoInfo, branch, commit, { requireTip = false } = {}) {
   const { dir, env, redact } = repoInfo;
   const tip = (await git(['-C', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`],
     { env, redact, allowExit: [1] })).stdout;
   if (!/^[0-9a-f]{40,64}$/.test(tip)) throw new Error(`Branch ${branch} was not found in the repository`);
-  if (!commit) return tip;
+  if (requireTip && commit !== tip) throw new Error(`The tested GitHub commit is no longer the tip of ${branch}`);
+  if (!commit || commit === tip) return tip;
   const full = (await git(['-C', dir, 'rev-parse', '--verify', '--quiet', `${commit}^{commit}`],
     { env, redact, allowExit: [1, 128] })).stdout;
   if (!/^[0-9a-f]{40,64}$/.test(full)) throw new Error(`Commit ${commit} was not found`);
@@ -465,7 +466,7 @@ async function runPipeline(deployment, site, definition, log, update) {
   log(`Fetching ${definition.repository} (${branch})`);
   const { commit, repoInfo } = await withLock(mirrorDir(definition), async () => {
     const info = await fetchMirror(definition, redact);
-    return { repoInfo: info, commit: await resolveCommit(info, branch, deployment.commit) };
+    return { repoInfo: info, commit: await resolveCommit(info, branch, deployment.commit, { requireTip: Boolean(deployment.github?.key) }) };
   });
   const sha7 = commit.slice(0, 7);
   log(`Deploying ${branch} @ ${commit}`);

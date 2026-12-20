@@ -326,7 +326,7 @@ async function sites() {
                 <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
                     ${state.user.role !== 'viewer' && !s.provisioning && (s.pipeline || (s.gitRepo && !s.iisImport?.readOnly)) ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" data-pipeline="${s.pipeline ? '1' : ''}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
-                    ${(s.gitRepo || s.githubTriggers?.length) && !s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
+                    ${!s.provisioning && (s.pipeline || s.githubTriggers?.length || (s.gitRepo && !s.iisImport?.readOnly)) ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${s.iisImport ? `<button data-action="openImportedSite" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Import details</button>` : ''}
                     ${superAdmin() ? `
                       ${!s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openSiteSecrets" data-id="${s._id}" class="text-xs bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Secrets</button>
@@ -1263,9 +1263,11 @@ async function openGitHubActions(id) {
     openModal(`<div class="p-6 space-y-4">
       <h2 class="font-semibold text-lg">GitHub Actions</h2>
       <p class="text-sm text-slate-600">${value.repository ? escHtml(value.repository) : 'Set a GitHub HTTPS repository for this site.'}</p>
+      ${value.pipeline ? `<p class="text-sm text-slate-600">Pipeline ${escHtml(value.pipeline)} · Allowed branches: ${escHtml(value.allowedBranches.join(', '))}</p>` : ''}
+      <p class="text-sm text-slate-600">New triggers only track CI. Select Deploy after success to deploy the tested commit if it is still the branch tip.</p>
       ${!value.webhookEnabled ? '<p class="text-sm text-amber-800">The dashboard webhook secret is unset.</p>' : ''}
-      ${value.configuredRepository && value.configuredRepository !== value.repository ?
-        '<p class="text-sm text-amber-800">Save the triggers again to use this site’s current repository.</p>' : ''}
+      ${value.triggers.length && (value.configuredRepository !== value.repository || value.configuredPipeline !== value.pipeline) ?
+        '<p class="text-sm text-amber-800">Save the triggers again to use this site’s current repository and deployment method.</p>' : ''}
       ${admin && (value.repository || value.triggers.length) ? `
         <form id="github-trigger-form" class="space-y-3">
           <div id="github-trigger-rows" class="space-y-2"></div>
@@ -1312,7 +1314,7 @@ async function openGitHubActions(id) {
             enabled: row.querySelector('[name=enabled]').checked,
             autoDeploy: row.querySelector('[name=autoDeploy]').checked,
           }));
-          await api('PUT', `/sites/${id}/github`, { triggers });
+          await api('POST', `/sites/${id}/github`, { triggers });
           toast('GitHub Actions triggers saved');
         } catch (err) { error.textContent = err.message; }
         finally { button.disabled = false; }

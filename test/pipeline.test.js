@@ -113,6 +113,8 @@ test('commit resolution requires the commit to be on the selected branch', async
   const side = git('rev-parse', 'HEAD');
   const repoInfo = { dir: path.join(dir, '.git'), env: process.env, redact: text => text };
   assert.equal(await pipeline.resolveCommit(repoInfo, 'main'), tip);
+  assert.equal(await pipeline.resolveCommit(repoInfo, 'main', tip, { requireTip: true }), tip);
+  await assert.rejects(pipeline.resolveCommit(repoInfo, 'main', first, { requireTip: true }), /no longer the tip/);
   assert.equal(await pipeline.resolveCommit(repoInfo, 'main', first.slice(0, 8)), first);
   await assert.rejects(pipeline.resolveCommit(repoInfo, 'main', side), /not on branch main/);
   await assert.rejects(pipeline.resolveCommit(repoInfo, 'missing'), /was not found/);
