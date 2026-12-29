@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const { authenticate, requireSuperAdmin } = require('../middleware/auth');
-const { enqueue } = require('../services/management.service');
+const { enqueue, siteId } = require('../services/management.service');
 const ctrl = require('../controllers/sites.controller');
 
 const github = require('../services/github.service');
@@ -8,6 +8,10 @@ const pipelines = require('../services/pipeline.service');
 const hostnames = require('../services/hostname.service');
 
 router.use(authenticate);
+const warmup = require('../services/warmup.service');
+router.get('/warmup/status', async (req, res) => res.json(await warmup.status(req.user)));
+router.get('/:id/warmup', async (req, res) => res.json(await warmup.status(req.user, siteId.parse(req.params).id)));
+router.put('/:id/warmup', async (req, res) => res.json(await warmup.configure({ ...req.body, id: req.params.id }, req.user)));
 router.get('/', ctrl.list);
 router.get('/:id', ctrl.getOne);
 router.get('/:id/refs', ctrl.getRefs);

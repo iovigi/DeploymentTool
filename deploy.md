@@ -96,3 +96,29 @@ Check the registered site, the approved Git commit and the operator's permission
 If the site has a [release pipeline](README.md#release-pipelines), choose a branch and optionally a commit. In the dashboard use **Sites → Deploy**. Through REST send `{ "siteId", "branch", "commit" }`. Through MCP call `list_site_commits` first, then `deploy_site` with `branch` and `commit`. The worker builds a new release directory, switches IIS, checks health and restores the previous release on failure. In the report, include `resolvedCommit`, `releasePath` and whether `rolledBack` is set.
 
 A local administrator sets up a new site with `npm run pipeline -- new`, `register`, `credential` and `check`. Pipeline files live in `%ProgramData%\DeploymentTool\pipelines` and are not committed to Git, because they contain server-specific paths and steps. From the server console, start a deployment with `npm run pipeline -- deploy --site <name> --branch <branch>`.
+
+## Optional Windows warm-up service
+
+Run one instance on the IIS host for this database. Use Node.js 22.13+ and the same checkout as the dashboard. Run `npm.cmd ci --omit=dev` before starting services. Create a protected `C:\ProgramData\DeploymentTool\warmup.env` containing the same `MONGODB_URI`, `IIS_PROTECTED_SITES`, `IIS_PROTECTED_POOLS` and any enrolled `IIS_LEGACY_SITES`. The process needs read/update on `sites` and read/insert/update on `warmupWorkers`. It needs no Vault key or IIS administrator privileges.
+
+From elevated PowerShell in the checkout, using the trusted WinSW binary from the worker installation, run
+
+```powershell
+Copy-Item .\DeploymentTool.Worker.exe .\DeploymentTool.Warmup.exe
+Copy-Item .\scripts\windows\DeploymentTool.Warmup.xml .\DeploymentTool.Warmup.xml
+.\DeploymentTool.Warmup.exe install
+```
+
+Set the service identity in Windows Services to a dedicated low-privilege account with read access to code and configuration, write access to the log directory and Log on as a service. Run `Start-Service DeploymentToolWarmup`. WinSW starts it automatically at boot and restarts it after failures. Stop it before upgrading the checkout. For foreground diagnostics use `npm.cmd run warmup` with the same environment.
+
+In **Sites → Warm-up**, project admins can enable a site and choose 30–86400 seconds between completed checks and the next request (default 300). Monitoring starts disabled. The single worker polls every five seconds when idle. Checks run sequentially, so busy hosts can run late. It uses the first named HTTPS binding, falling back to HTTP if none exists. It connects to loopback with Host and TLS SNI, verifies certificates and never follows redirects. Ensure the registered binding still belongs to this IIS site and accepts loopback. Standard ports are 443 and 80. For other local IIS ports set a comma-separated `WARMUP_PORTS` in warmup.env.
+
+GET / accepts 2xx or 3xx. An optional path such as /health runs after warm-up and becomes the availability check, requiring 2xx. Each request has an eight-second timeout. The dashboard polls every 30 seconds and displays an alert until recovery. The worker is offline after 60 seconds without a heartbeat.
+
+MCP example for `configure_site_warmup` (replace id with the project id from `list_sites`)
+
+```json
+{"id":"0123456789abcdef01234567","enabled":true,"intervalSeconds":300,"healthPath":"/health"}
+```
+
+Use an empty healthPath for root only. Call `get_warmup_status` with {} for enabled projects or with an id for one project. Verify heartbeat, rssBytes, result and nextAt. To test alerts on staging, configure a path returning 503, wait for the banner and restore the healthy path.
