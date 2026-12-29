@@ -60,6 +60,11 @@ function createMcpServer(user, Server = McpServer) {
     z.object({}), () => telemetry.sources(user), true);
   if (canConfigureProject(user)) tool('acknowledge_telemetry_alert', 'Acknowledge the current telemetry alert for an authorized site.',
     service.siteId, ({id}) => telemetry.acknowledge(id,user));
+  const warmup = require('./warmup.service');
+  tool('get_warmup_status', 'Worker heartbeat, RSS bytes and latest checks for enabled sites or one project by id',
+    service.siteId.partial(), ({ id }) => warmup.status(user, id), true);
+  if (canConfigureProject(user)) tool('configure_site_warmup', 'Enable or disable periodic GET /. Set healthPath to /health or empty for root only. Interval 30–86400 seconds.',
+    warmup.config, args => warmup.configure(args, user));
   tool('list_sites', 'List registered sites and their latest IIS states', z.object({}), () => service.listSites(user), true);
   tool('get_site_health', 'Read a site’s last sampled IIS state, sample freshness and deployment time',
     service.siteId, ({ id }) => service.siteHealth(id, user), true);

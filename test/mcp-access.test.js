@@ -97,7 +97,10 @@ test('modern MCP, OAuth consent, project restrictions and refresh rotation', { s
   assert.equal(listed.status, 200, JSON.stringify(listed.value));
   const names = listed.value.result.tools.map(tool => tool.name);
   assert.ok(names.includes('get_site_health') && !names.includes('deploy_site') && !names.includes('read_hmail'));
+  assert.equal((await send('/api/sites/' + allowed.id + '/warmup', 'PUT', {}, operatorSession)).status, 403);
   const check = (name, args) => modern(manual, 'tools/call', { name, arguments: args });
+  assert.ok(names.includes('get_warmup_status') && !names.includes('configure_site_warmup'));
+  assert.equal((await check('get_warmup_status', { id: denied.id })).value.result.isError, true);
   const health = await check('get_site_health', { id: allowed.id });
   assert.equal(JSON.parse(health.value.result.content[0].text).iisState, 'Started');
   assert.equal((await check('get_site_health', { id: denied.id })).value.result.isError, true);
@@ -166,6 +169,15 @@ test('modern MCP, OAuth consent, project restrictions and refresh rotation', { s
   const full = await send(grantPath, 'POST', { name: 'server', role: 'superadmin', allProjects: true }, adminSession);
   const fullTools = (await modern(full.value.token, 'tools/list')).value.result.tools.map(tool => tool.name);
   assert.ok(fullTools.includes('create_site') && fullTools.includes('read_hmail'));
+  await Site.updateOne({ _id: allowed.id }, { bindings: [{ hostname: 'example.test', protocol: 'http', port: 80 }] });
+  const settings = { enabled: true, intervalSeconds: 120, healthPath: '/health' };
+  const saved = await modern(full.value.token, 'tools/call', {
+    name: 'configure_site_warmup', arguments: { id: allowed.id, ...settings },
+  });
+  assert.equal(JSON.parse(saved.value.result.content[0].text).enabled, true);
+  const status = await send('/api/sites/warmup/status', 'GET', null, adminSession);
+  assert.equal(status.value.sites[0].warmup.intervalSeconds, 120);
+  assert.equal((await send('/api/sites/' + allowed.id + '/warmup', 'PUT', { ...settings, enabled: false }, adminSession)).status, 200);
   const mail = await send(grantPath, 'POST', { name: 'mail', role: 'mail_reader' }, adminSession);
   const mailToken = mail.value.token;
   assert.deepEqual((await modern(mailToken, 'tools/list')).value.result.tools.map(tool => tool.name).sort(), ['get_operation', 'read_hmail']);

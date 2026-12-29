@@ -89,6 +89,7 @@ loginForm.addEventListener('submit', async event => {
 });
 
 function showApp() {
+  refreshWarmup();
   document.getElementById('login-view').classList.add('hidden');
   document.getElementById('app-view').classList.remove('hidden');
   document.getElementById('sidebar-user').textContent = state.user.username;
@@ -105,6 +106,7 @@ function showApp() {
 }
 
 function showLogin(message = '') {
+  document.getElementById("warmup-alert").classList.add("hidden");
   state.user = null;
   closeModal();
   toggleNavigation(false);
@@ -326,6 +328,7 @@ async function sites() {
                 <td data-label="Actions" class="px-6 py-3">
                   <div class="flex gap-2 flex-wrap">
                     ${state.user.role !== 'viewer' && !s.provisioning && (s.pipeline || (s.gitRepo && !s.iisImport?.readOnly)) ? `<button data-action="openDeployModal" data-id="${s._id}" data-name="${escHtml(s.name)}" data-pipeline="${s.pipeline ? '1' : ''}" class="text-xs bg-indigo-100 text-indigo-700 hover:bg-indigo-200 px-3 py-1 rounded-full font-medium transition-colors">Deploy</button>` : ''}
+                    ${!s.provisioning && !s.iisImport?.readOnly ? `<button data-action="openWarmup" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Warm-up</button>` : ""}
                     ${!s.provisioning && (s.pipeline || s.githubTriggers?.length || (s.gitRepo && !s.iisImport?.readOnly)) ? `<button data-action="openGitHubActions" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1 rounded-full">GitHub Actions</button>` : ''}
                     ${s.iisImport ? `<button data-action="openImportedSite" data-id="${s._id}" class="text-xs bg-slate-100 text-slate-700 px-3 py-1 rounded-full">Import details</button>` : ''}
                     ${superAdmin() ? `
@@ -1348,8 +1351,67 @@ function queueForm(id, path, method, payload) {
 }
 
 // Keep action dispatch explicit so page and dialog templates can use a strict script policy.
+async function refreshWarmup() {
+  const user = state.user;
+  if (!user) return;
+  const banner = document.getElementById('warmup-alert');
+  try {
+    const { worker, sites } = await api('GET', '/sites/warmup/status');
+    if (user !== state.user) return;
+    const alerts = [];
+    if (!worker.online && sites.length) alerts.push('Warm-up worker offline');
+    for (const { name, warmup } of sites) {
+      const result = warmup.result;
+      if (result?.downSince) alerts.push(name + ' down since ' + fmtDate(result.downSince));
+      else if (result?.error) alerts.push(name + ' — ' + result.error);
+      else if (Date.now() - Date.parse(warmup.nextAt) > 60000) alerts.push(name + ' — check overdue');
+    }
+    const message = alerts.join(' · ');
+    if (banner.textContent !== message) banner.textContent = message;
+    banner.classList.toggle('hidden', !message);
+  } catch {
+    if (user === state.user) {
+      banner.textContent = 'Warm-up status unavailable';
+      banner.classList.remove('hidden');
+    }
+  }
+}
+setInterval(refreshWarmup, 30000);
+
+async function openWarmup(id) {
+  try {
+    const path = '/sites/' + id + '/warmup';
+    const { worker, sites: [site] } = await api('GET', path);
+    const settings = site.warmup || { intervalSeconds: 300, healthPath: '' };
+    const result = settings.result;
+    const summary = result?.error || (result ? [
+      result.ok ? 'Up' : 'Down', result.hostname, fmtDate(result.checkedAt),
+      'GET / ' + (result.warm.status || result.warm.error),
+      result.health && settings.healthPath + ' ' + (result.health.status || result.health.error),
+    ].filter(Boolean).join(' · ') : 'No checks yet');
+    const title = 'Warm-up · ' + escHtml(site.name);
+    const details = `<p class="text-sm">Worker ${worker.online ? 'online' : 'offline'} · Last heartbeat ${fmtDate(worker.heartbeat)}</p>
+      <p class="text-sm">${escHtml(summary)}</p>`;
+    if (!['admin', 'superadmin'].includes(state.user.role)) {
+      return openModal(`<div class="p-6 space-y-3"><h2>${title}</h2>${details}
+        <p>${settings.enabled ? 'Every ' + Number(settings.intervalSeconds) + ' seconds' : 'Disabled'}</p></div>`);
+    }
+    networkForm(title, details +
+      checkField('Enable periodic GET /', 'enabled', settings.enabled) +
+      field('Interval in seconds (30–86400)', 'intervalSeconds', settings.intervalSeconds, 'type="number" min="30" max="86400" required') +
+      field('Health path (optional)', 'healthPath', settings.healthPath, 'placeholder="/health" maxlength="200"') +
+      '<p class="text-xs">When set, the health endpoint must return 2xx. Otherwise GET / must return 2xx or 3xx.</p>',
+    'Save', async values => {
+      await api('PUT', path, { enabled: !!values.enabled, intervalSeconds: Number(values.intervalSeconds), healthPath: values.healthPath.trim() });
+      closeModal();
+      toast('Warm-up settings saved');
+      refreshWarmup();
+    });
+  } catch (error) { toast(error.message, 'error'); }
+}
+
 const actions = {
-  openTelemetrySite, closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
+  openWarmup, openTelemetrySite, closeModal, openIisImport, openImportedSite, removeImportedSite, openSiteModal, deleteSite, openDeployModal, openGitHubActions, openSiteSecrets,
   showDeploymentLogs, loadRefs, selectScript, openScriptModal, deleteScript, runScript, clearOutput,
   openUserModal, deleteUser, openVaultForm, disconnectGitHub,
   serverPage: () => navigate('serverPage'),

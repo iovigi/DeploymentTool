@@ -56,6 +56,7 @@ const siteSchema = new mongoose.Schema(
     runtime: { type: String, enum: ['unmanaged', 'net-v4', 'net-v2'], default: 'unmanaged' },
     secretBindings: { type: Map, of: String, default: {} },
     hostnamePolicy: { type: hostnamePolicySchema, default: undefined },
+    warmup: mongoose.Schema.Types.Mixed,
     gitRepo: { type: String, default: '' },
     githubRepository: String,
     githubPipeline: String,
@@ -70,6 +71,7 @@ const siteSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+siteSchema.index({ "warmup.nextAt": 1 }, { partialFilterExpression: { "warmup.enabled": true } });
 siteSchema.index({ githubRepository: 1 });
 siteSchema.index({ 'iisImport.server': 1, 'iisImport.siteId': 1 }, {
   unique: true, partialFilterExpression: { 'iisImport.server': { $type: 'string' } },
