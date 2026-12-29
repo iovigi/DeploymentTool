@@ -9,6 +9,7 @@ const http = require('node:http');
 const https = require('node:https');
 const { promisify } = require('node:util');
 const Site = require('../models/Site');
+const Deployment = require('../models/Deployment');
 const VaultEntry = require('../models/VaultEntry');
 const vault = require('../services/vault.service');
 const github = require('../services/github-oauth.service');
@@ -329,6 +330,41 @@ async function pruneReleases(definition, releasesDir, keep, log) {
   }
 }
 
+// Releases left by failed or interrupted deployments. One that later served as the previous release of a
+// successful deployment is a real rollback target, so it stays under the normal keepReleases rule.
+async function failedReleases(siteId, releasesDir) {
+  const records = await Deployment.find({ site: siteId, status: { $in: ['failed', 'success'] } })
+    .select('status releasePath previousPath').lean();
+  const names = (status, field) => records.filter(item => item.status === status && item[field])
+    .map(item => releaseOf(item[field], releasesDir)).filter(Boolean).map(dir => path.basename(dir));
+  const used = new Set([...names('success', 'releasePath'), ...names('success', 'previousPath')].map(name => name.toLowerCase()));
+  return [...new Set(names('failed', 'releasePath'))].filter(name => !used.has(name.toLowerCase()));
+}
+
+async function removeFailedReleases(definition, releasesDir, failed, keep, log) {
+  const protectedNames = new Set(keep.filter(Boolean).map(dir => path.basename(dir).toLowerCase()));
+  for (const name of failed) {
+    const dir = path.join(releasesDir, name);
+    if (!RELEASE_NAME.test(name) || protectedNames.has(name.toLowerCase()) || !fsSync.existsSync(dir)) continue;
+    try {
+      await removeRelease(dir, definition);
+      log(`Removed failed release ${name}`);
+    } catch (error) { log(`WARNING: could not remove failed release ${name}: ${error.message}`); }
+  }
+}
+
+// Runs before the shared folders are linked, so only files of this release can be deleted.
+async function cleanBuildOutput(definition, release, log) {
+  for (const item of definition.cleanup || []) {
+    const target = path.join(release, item);
+    if (!fsSync.existsSync(target)) continue;
+    try {
+      await fs.rm(target, { recursive: true, force: true, maxRetries: 3 });
+      log(`Removed build output ${item}`);
+    } catch (error) { log(`WARNING: could not remove build output ${item}: ${error.message}`); }
+  }
+}
+
 function checkHealth(health, redact) {
   const url = new URL(health.url);
   const client = url.protocol === 'https:' ? https : http;
@@ -475,6 +511,13 @@ async function runPipeline(deployment, site, definition, log, update) {
   const release = path.join(releasesDir, releaseName);
   const currentRelease = releaseOf(iis.physicalPath, releasesDir);
   const target = definition.serve ? path.join(release, definition.serve) : release;
+  // Free disk space before the build needs it. Anything IIS, the link or a service uses now is kept.
+  const inUse = [currentRelease, releaseOf(previousLink, releasesDir),
+    ...previousServices.flatMap(item => [item.directory, item.application]).filter(Boolean).map(item => releaseOf(item, releasesDir))];
+  try {
+    await removeFailedReleases(definition, releasesDir, await failedReleases(site._id, releasesDir), inUse, log);
+    if (fsSync.existsSync(releasesDir)) await pruneReleases(definition, releasesDir, inUse, log);
+  } catch (error) { log('WARNING: cleanup before the build failed: ' + error.message); }
   await update({ stage: 'export', releasePath: target, previousPath: iis.physicalPath, resolvedCommit: commit });
   await fs.mkdir(release, { recursive: true });
   let activated = false;
@@ -532,6 +575,7 @@ async function runPipeline(deployment, site, definition, log, update) {
     for (const file of definition.requiredFiles) {
       if (!fsSync.existsSync(path.join(release, file))) throw new Error(`Build output is missing ${file}`);
     }
+    await cleanBuildOutput(definition, release, log);
 
     await update({ stage: 'prepare' });
     await seedShared(definition, baseDir, liveRoot, log);
@@ -602,6 +646,8 @@ async function runPipeline(deployment, site, definition, log, update) {
       if (definition.health) await waitForHealth(definition.health, log, redact);
       await update({ rolledBack: true });
       log('Rollback completed; the previous release is serving again');
+      await removeRelease(release, definition).then(() => log(`Removed failed release ${releaseName}`))
+        .catch(() => log(`WARNING: could not remove failed release ${releaseName}; the next deployment retries`));
     } catch (rollbackError) {
       log('CRITICAL: rollback failed: ' + rollbackError.message + ' — inspect the IIS site now');
     }
@@ -627,6 +673,6 @@ async function pipelineRefs({ id, branch }) {
 }
 
 module.exports = {
-  runPipeline, pipelineRefs, listRefs, resolveCommit, fetchMirror, releaseOf, pruneReleases, redactor, quoteCmd,
+  runPipeline, pipelineRefs, listRefs, resolveCommit, fetchMirror, releaseOf, pruneReleases, removeFailedReleases, cleanBuildOutput, redactor, quoteCmd,
   substitute, timestamp, runProcess, RELEASE_NAME, liveRootOf, placeFiles, seedShared, GIT_FLAGS, serviceTargets, checkHealth,
 };

@@ -57,6 +57,8 @@ const pipeline = z.object({
   writable: z.array(relative).max(30).default([]),
   forbiddenFiles: z.array(relative).max(30).default(['.env', '.env.local', '.env.production']),
   requiredFiles: z.array(relative).max(30).default([]),
+  // Build-only folders or files (for example .next/cache/webpack) deleted from each release after the build.
+  cleanup: z.array(relative).max(30).default([]),
   reuse: z.array(z.object({ path: relative, whenUnchanged: z.array(relative).min(1).max(10) })).max(10).default([]),
   environment: z.object({
     fromAppPool: z.boolean().default(false),

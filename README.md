@@ -118,7 +118,7 @@ A release pipeline delivers a site from Git to IIS with a full build, the way yo
 6. When the pipeline lists `services` (NSSM-hosted Windows services such as an API or queue workers), stops them, runs the `migrate` steps (for example database migrations), points each service's program and working folder at the new release and starts them again. Without services, `migrate` steps simply run here.
 7. Switches the site's root physical path to the release (or its `serve` subfolder) and recycles the pool. Only this site's root path changes. Bindings, other virtual directories and filtering stay as configured.
 8. Waits for the `health` URL, requested through the local IIS `address` with the real host name, any configured `headers` and certificate validation, then runs the `verify` steps. If either fails, the services go back to the program and folder they ran before, the previous path is restored and checked again, and the deployment is marked failed and rolled back. A failure after the services stopped but before the switch restores the services the same way.
-9. Records the new path on the site and removes old releases beyond `keepReleases`. The serving and previous releases are always kept. Shared junctions are unlinked before a release is deleted, so persistent data is never removed.
+9. Records the new path on the site and removes old releases beyond `keepReleases`. The serving and previous releases are always kept. Shared junctions are unlinked before a release is deleted, so persistent data is never removed. The same cleanup also runs before each build, together with removal of releases left by failed or interrupted deployments, and a rolled-back release is deleted once the previous one is healthy again.
 
 Deployments run in their own worker lane, one at a time, so branch listings and other jobs keep working during a long build. A failed build before the switch removes its unfinished release and leaves the site untouched.
 
@@ -168,6 +168,7 @@ The CLI reads `DOTENV_CONFIG_PATH` or `%ProgramData%\DeploymentTool\worker.env` 
   "serve": "",                                     // subfolder of the release IIS serves, e.g. "dist" or "publish"
   "link": "",                                      // optional junction baseDir\<link> pointed at the release on activation
   "keepReleases": 3,
+  "cleanup": [".next/cache/webpack"],              // build-only output deleted from each release after the build
   "shared": [{ "path": "public/uploads", "target": "data/uploads" }],   // junction release\path -> baseDir\target
   "files": [{ "path": ".env.local", "source": "shared/.env.local" }],   // copied into each release before the build
                                                    // "private": true -> readable only by Administrators, SYSTEM and the service accounts

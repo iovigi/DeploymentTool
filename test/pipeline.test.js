@@ -160,6 +160,29 @@ test('release cleanup keeps the newest releases and never follows shared junctio
   assert.equal(logs.length, 2);
 });
 
+test('failed releases and build output are removed without touching live releases or shared data', { skip: process.platform !== 'win32' }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-failed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const releases = path.join(dir, 'releases');
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'keep.txt'), 'persistent');
+  const names = ['20260101-000000-aaaaaaa', '20260102-000000-bbbbbbb', '20260103-000000-ccccccc'];
+  for (const name of names) {
+    fs.mkdirSync(path.join(releases, name, '.next', 'cache', 'webpack'), { recursive: true });
+    fs.mkdirSync(path.join(releases, name, '.next', 'cache', 'images'));
+    fs.symlinkSync(data, path.join(releases, name, 'uploads'), 'junction');
+  }
+  const definition = { shared: [{ path: 'uploads', target: 'data' }], cleanup: ['.next/cache/webpack', 'absent'] };
+  const live = path.join(releases, names[1]);
+  await pipeline.removeFailedReleases(definition, releases, [names[0], names[1], '..', 'gone'], [live, null], () => {});
+  assert.deepEqual(fs.readdirSync(releases).sort(), [names[1], names[2]]);
+  await pipeline.cleanBuildOutput(definition, live, () => {});
+  assert.deepEqual(fs.readdirSync(path.join(live, '.next', 'cache')), ['images']);
+  assert.equal(fs.readFileSync(path.join(data, 'keep.txt'), 'utf8'), 'persistent');
+  assert.throws(() => parsePipeline(valid({ cleanup: ['../data'] })));
+});
+
 test('pipeline sites deploy by branch and commit through REST and MCP', { skip: !process.env.DT_TEST_MONGO_URI }, async t => {
   const { randomBytes } = require('node:crypto');
   const mongoose = require('mongoose');
